@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
-#define ENGINE_VERSION "0.1"
+#define ENGINE_VERSION "0.1.1"
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -598,7 +598,7 @@ static uint64_t nodeLimit = 0;
 static uint64_t nodes = 0;
 static std::atomic<bool> stopFlag(false);
 static bool quietMode = false;
-static int moveOverhead = 30;
+static int moveOverhead = 50;
 
 static int history[2][64][64];
 static Move killers[MAX_PLY + 2][2];
@@ -904,11 +904,15 @@ static Move runSearch(const Position& root, const Limits& lim) {
         int64_t myTime = root.side == WHITE ? lim.wtime : lim.btime;
         int64_t myInc = root.side == WHITE ? lim.winc : lim.binc;
         if (myTime >= 0) {
-            int mtg = lim.movestogo > 0 ? std::min(lim.movestogo, 40) : 30;
-            int64_t base = myTime / mtg + myInc * 3 / 4;
+            // optimum = share of the remaining time + most of the increment.
+            // The search stops starting new iterations after ~half of the optimum
+            // (the next iteration usually takes as long as all previous ones together),
+            // and is aborted outright at the hard limit.
+            int mtg = lim.movestogo > 0 ? std::min(lim.movestogo, 50) : 40;
             int64_t avail = std::max<int64_t>(1, myTime - moveOverhead);
-            hardMs = std::max<int64_t>(1, std::min(base * 4, avail * 6 / 10));
-            softMs = std::max<int64_t>(1, std::min(base, hardMs));
+            int64_t opt = std::min<int64_t>(avail / mtg + myInc * 3 / 4, avail / 4);
+            hardMs = std::max<int64_t>(1, std::min(opt * 3, avail * 3 / 10));
+            softMs = std::max<int64_t>(1, std::min(opt, hardMs));
         }
     }
 
@@ -954,7 +958,7 @@ static Move runSearch(const Position& root, const Limits& lim) {
                         (long long)ms, pv.c_str());
             std::fflush(stdout);
         }
-        if (softMs > 0 && elapsedMs() >= softMs * 6 / 10) break;
+        if (softMs > 0 && elapsedMs() >= softMs / 2) break;
         if (timed && std::abs(score) >= MATE_IN_MAX) break;
     }
     return best;
@@ -1067,7 +1071,7 @@ static bool handleCommand(const std::string& line) {
     if (cmd == "uci") {
         std::printf("id name %s %s\nid author CAT ZERO developers\n", ENGINE_NAME, ENGINE_VERSION);
         std::printf("option name Hash type spin default 16 min 1 max 4096\n");
-        std::printf("option name Move Overhead type spin default 30 min 0 max 5000\n");
+        std::printf("option name Move Overhead type spin default 50 min 0 max 5000\n");
         std::printf("uciok\n");
     } else if (cmd == "isready") {
         std::printf("readyok\n");

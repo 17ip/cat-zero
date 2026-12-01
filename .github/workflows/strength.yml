@@ -1,0 +1,79 @@
+name: Strength test vs Stockfish
+
+# Run it by hand: Actions tab -> "Strength test vs Stockfish" -> Run workflow.
+# Tip: the first time, use games=4 just to check that everything works.
+on:
+  workflow_dispatch:
+    inputs:
+      games:
+        description: "Games per Stockfish level (even number)"
+        default: "60"
+      tc:
+        description: "Time control (seconds+increment)"
+        default: "10+0.1"
+      levels:
+        description: "Stockfish UCI_Elo levels, separated by spaces (1320-3190)"
+        default: "2000 2400 2800"
+
+jobs:
+  strength:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GAMES: ${{ github.event.inputs.games }}
+      TC: ${{ github.event.inputs.tc }}
+      LEVELS: ${{ github.event.inputs.levels }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build CAT ZERO
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-zero main.cpp
+
+      - name: Build Stockfish 19
+        run: |
+          git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git sf
+          cd sf/src
+          make -j4 build ARCH=x86-64-avx2
+          cp stockfish ../../stockfish
+          cd ../..
+          echo uci | ./stockfish | grep -E "id name|UCI_LimitStrength|UCI_Elo" || true
+
+      - name: Get fastchess and the opening book
+        run: |
+          if wget -q https://github.com/Disservin/fastchess/releases/download/v1.8.0-alpha/fastchess-linux-x86-64.tar; then
+            tar -xf fastchess-linux-x86-64.tar
+            mv fastchess-linux-x86-64/fastchess ./fastchess
+          else
+            git clone --depth 1 https://github.com/Disservin/fastchess.git fc-src
+            make -C fc-src -j4
+            cp fc-src/fastchess ./fastchess
+          fi
+          chmod +x fastchess
+          wget -q https://github.com/official-stockfish/books/raw/refs/heads/master/UHO_Lichess_4852_v1.epd.zip
+          unzip -o -q UHO_Lichess_4852_v1.epd.zip
+          ls -la
+
+      - name: Play the matches
+        run: |
+          ROUNDS=$((GAMES / 2))
+          for LVL in $LEVELS; do
+            echo "=== CAT ZERO vs Stockfish (UCI_Elo $LVL) ==="
+            ./fastchess -recover -repeat -rounds $ROUNDS -concurrency 3 \
+              -engine cmd=./cat-zero name=CATZERO \
+              -engine cmd=./stockfish name=SF$LVL option.UCI_LimitStrength=true option.UCI_Elo=$LVL \
+              -each tc=$TC option.Hash=16 \
+              -openings file=UHO_Lichess_4852_v1.epd format=epd order=random \
+              -draw movenumber=40 movecount=8 score=10 \
+              -pgnout file=games_$LVL.pgn
+          done
+
+      - name: Estimate CAT ZERO's rating
+        if: always()
+        run: python3 elo.py
+
+      - name: Save the games
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: games
+          path: games_*.pgn
