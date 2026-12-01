@@ -1,0 +1,1185 @@
+// =============================================================================
+//  CAT ZERO - UCI chess engine written from scratch (v0.1)
+//
+//  - Bitboards, copy-make, fully legal move generation (verified with perft)
+//  - Negamax / PVS alpha-beta, iterative deepening, aspiration windows
+//  - Transposition table, null-move pruning, LMR, reverse futility pruning,
+//    killer moves and history heuristic
+//  - Quiescence search, tapered piece-square evaluation
+//  - UCI protocol with a search thread (the "stop" command works while thinking)
+//
+//  Extra commands:  bench | perftsuite | perft <depth> | d | eval
+// =============================================================================
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+typedef uint64_t U64;
+typedef uint32_t Move;
+
+#define ENGINE_NAME "CAT ZERO"
+#define ENGINE_VERSION "0.1"
+
+// ----------------------------------------------------------------------------
+//  Basics
+// ----------------------------------------------------------------------------
+enum Color { WHITE = 0, BLACK = 1 };
+enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NO_TYPE };
+static const int NO_PIECE = 12;
+enum { CR_WK = 1, CR_WQ = 2, CR_BK = 4, CR_BQ = 8 };
+enum { F_EP = 1, F_CASTLE = 2, F_DOUBLE = 4 };
+
+static const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+static inline U64 bit(int s) { return 1ULL << s; }
+static inline int lsb(U64 b) { return __builtin_ctzll(b); }
+static inline int msb(U64 b) { return 63 - __builtin_clzll(b); }
+static inline int popcnt(U64 b) { return __builtin_popcountll(b); }
+static inline int popLsb(U64& b) {
+    int s = lsb(b);
+    b &= b - 1;
+    return s;
+}
+static inline int typeOf(int pc) { return pc % 6; }
+
+// Move encoding: from(6) | to(6) | promo(3) | flags(3)
+static inline Move makeMoveCode(int from, int to, int promo = 0, int flags = 0) {
+    return (Move)(from | (to << 6) | (promo << 12) | (flags << 15));
+}
+static inline int mFrom(Move m) { return m & 63; }
+static inline int mTo(Move m) { return (m >> 6) & 63; }
+static inline int mPromo(Move m) { return (m >> 12) & 7; }
+static inline int mFlags(Move m) { return (m >> 15) & 7; }
+
+struct MoveList {
+    Move moves[256];
+    int scores[256];
+    int count = 0;
+    inline void add(Move m) { moves[count++] = m; }
+};
+
+// ----------------------------------------------------------------------------
+//  Precomputed tables
+// ----------------------------------------------------------------------------
+static U64 knightAtt[64], kingAtt[64], pawnAtt[2][64], rayTab[8][64];
+static U64 zPiece[12][64], zCastle[16], zEp[8], zSide;
+static int castleMask[64];
+
+static U64 rngState = 0x9E3779B97F4A7C15ULL;
+static U64 rnd() {
+    rngState ^= rngState >> 12;
+    rngState ^= rngState << 25;
+    rngState ^= rngState >> 27;
+    return rngState * 0x2545F4914F6CDD1DULL;
+}
+
+static void initTables() {
+    // directions: N, NE, E, SE, S, SW, W, NW
+    static const int DR[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    static const int DF[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    static const int KN[8][2] = {{1, 2}, {2, 1}, {2, -1}, {1, -2}, {-1, -2}, {-2, -1}, {-2, 1}, {-1, 2}};
+    for (int s = 0; s < 64; s++) {
+        int r = s >> 3, f = s & 7;
+        knightAtt[s] = kingAtt[s] = 0;
+        pawnAtt[0][s] = pawnAtt[1][s] = 0;
+        for (int k = 0; k < 8; k++) {
+            int rr = r + KN[k][0], ff = f + KN[k][1];
+            if (rr >= 0 && rr < 8 && ff >= 0 && ff < 8) knightAtt[s] |= bit(rr * 8 + ff);
+        }
+        for (int d = 0; d < 8; d++) {
+            int rr = r + DR[d], ff = f + DF[d];
+            if (rr >= 0 && rr < 8 && ff >= 0 && ff < 8) kingAtt[s] |= bit(rr * 8 + ff);
+            U64 b = 0;
+            while (rr >= 0 && rr < 8 && ff >= 0 && ff < 8) {
+                b |= bit(rr * 8 + ff);
+                rr += DR[d];
+                ff += DF[d];
+            }
+            rayTab[d][s] = b;
+        }
+        if (r < 7) {
+            if (f > 0) pawnAtt[WHITE][s] |= bit(s + 7);
+            if (f < 7) pawnAtt[WHITE][s] |= bit(s + 9);
+        }
+        if (r > 0) {
+            if (f > 0) pawnAtt[BLACK][s] |= bit(s - 9);
+            if (f < 7) pawnAtt[BLACK][s] |= bit(s - 7);
+        }
+    }
+    for (int p = 0; p < 12; p++)
+        for (int s = 0; s < 64; s++) zPiece[p][s] = rnd();
+    for (int i = 0; i < 16; i++) zCastle[i] = rnd();
+    for (int i = 0; i < 8; i++) zEp[i] = rnd();
+    zSide = rnd();
+    for (int s = 0; s < 64; s++) castleMask[s] = 15;
+    castleMask[0] &= ~CR_WQ;
+    castleMask[4] &= ~(CR_WK | CR_WQ);
+    castleMask[7] &= ~CR_WK;
+    castleMask[56] &= ~CR_BQ;
+    castleMask[60] &= ~(CR_BK | CR_BQ);
+    castleMask[63] &= ~CR_BK;
+}
+
+// Sliding attacks (classic ray method; will be replaced by magic bitboards later)
+static inline U64 rayAtt(int d, int s, U64 occ) {
+    U64 a = rayTab[d][s];
+    U64 blk = a & occ;
+    if (blk) {
+        int b = (d <= 2 || d == 7) ? lsb(blk) : msb(blk);
+        a ^= rayTab[d][b];
+    }
+    return a;
+}
+static inline U64 bishopAtt(int s, U64 occ) { return rayAtt(1, s, occ) | rayAtt(3, s, occ) | rayAtt(5, s, occ) | rayAtt(7, s, occ); }
+static inline U64 rookAtt(int s, U64 occ) { return rayAtt(0, s, occ) | rayAtt(2, s, occ) | rayAtt(4, s, occ) | rayAtt(6, s, occ); }
+
+// ----------------------------------------------------------------------------
+//  Position
+// ----------------------------------------------------------------------------
+struct Position {
+    U64 bb[12];       // piece bitboards, index = color * 6 + type
+    U64 occ[2];       // occupancy per color
+    int8_t board[64]; // piece on each square or NO_PIECE
+    int side;
+    int castle;
+    int ep;           // en-passant target square or -1 (only set if a capture is possible)
+    int halfmove;
+    int fullmove;
+    U64 key;
+};
+
+static inline U64 occAll(const Position& p) { return p.occ[0] | p.occ[1]; }
+static inline int kingSq(const Position& p, int c) { return lsb(p.bb[c * 6 + KING]); }
+
+static inline void putPiece(Position& p, int pc, int sq) {
+    U64 b = bit(sq);
+    p.bb[pc] |= b;
+    p.occ[pc >= 6] |= b;
+    p.board[sq] = (int8_t)pc;
+    p.key ^= zPiece[pc][sq];
+}
+static inline void removePiece(Position& p, int sq) {
+    int pc = p.board[sq];
+    U64 b = bit(sq);
+    p.bb[pc] &= ~b;
+    p.occ[pc >= 6] &= ~b;
+    p.board[sq] = NO_PIECE;
+    p.key ^= zPiece[pc][sq];
+}
+static inline void movePiece(Position& p, int from, int to) {
+    int pc = p.board[from];
+    U64 m = bit(from) | bit(to);
+    p.bb[pc] ^= m;
+    p.occ[pc >= 6] ^= m;
+    p.board[from] = NO_PIECE;
+    p.board[to] = (int8_t)pc;
+    p.key ^= zPiece[pc][from] ^ zPiece[pc][to];
+}
+
+static U64 computeKey(const Position& p) {
+    U64 k = 0;
+    for (int s = 0; s < 64; s++)
+        if (p.board[s] != NO_PIECE) k ^= zPiece[p.board[s]][s];
+    k ^= zCastle[p.castle];
+    if (p.ep != -1) k ^= zEp[p.ep & 7];
+    if (p.side == BLACK) k ^= zSide;
+    return k;
+}
+
+static bool setFen(Position& p, const std::string& fen) {
+    std::memset(&p, 0, sizeof(p));
+    for (int i = 0; i < 64; i++) p.board[i] = NO_PIECE;
+    std::istringstream is(fen);
+    std::string placement, side, castling, ep;
+    if (!(is >> placement >> side >> castling)) return false;
+    if (!(is >> ep)) ep = "-";
+    int hm = 0, fm = 1;
+    is >> hm >> fm;
+    int r = 7, f = 0;
+    const char* pcs = "PNBRQKpnbrqk";
+    for (char ch : placement) {
+        if (ch == '/') {
+            r--;
+            f = 0;
+        } else if (ch >= '1' && ch <= '8') {
+            f += ch - '0';
+        } else {
+            const char* q = std::strchr(pcs, ch);
+            if (!q || r < 0 || f > 7) return false;
+            putPiece(p, (int)(q - pcs), r * 8 + f);
+            f++;
+        }
+    }
+    if (popcnt(p.bb[KING]) != 1 || popcnt(p.bb[6 + KING]) != 1) return false;
+    p.side = (side == "b") ? BLACK : WHITE;
+    for (char ch : castling) {
+        if (ch == 'K') p.castle |= CR_WK;
+        if (ch == 'Q') p.castle |= CR_WQ;
+        if (ch == 'k') p.castle |= CR_BK;
+        if (ch == 'q') p.castle |= CR_BQ;
+    }
+    p.ep = -1;
+    if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] >= '1' && ep[1] <= '8') {
+        int sq = (ep[1] - '1') * 8 + (ep[0] - 'a');
+        int pusher = p.side ^ 1;
+        if (pawnAtt[pusher][sq] & p.bb[p.side * 6 + PAWN]) p.ep = sq;
+    }
+    p.halfmove = hm;
+    p.fullmove = fm;
+    p.key = computeKey(p);
+    return true;
+}
+
+static std::string getFen(const Position& p) {
+    std::string s;
+    for (int r = 7; r >= 0; r--) {
+        int empty = 0;
+        for (int f = 0; f < 8; f++) {
+            int pc = p.board[r * 8 + f];
+            if (pc == NO_PIECE) {
+                empty++;
+                continue;
+            }
+            if (empty) {
+                s += char('0' + empty);
+                empty = 0;
+            }
+            s += "PNBRQKpnbrqk"[pc];
+        }
+        if (empty) s += char('0' + empty);
+        if (r) s += '/';
+    }
+    s += p.side == WHITE ? " w " : " b ";
+    if (!p.castle) {
+        s += "-";
+    } else {
+        if (p.castle & CR_WK) s += 'K';
+        if (p.castle & CR_WQ) s += 'Q';
+        if (p.castle & CR_BK) s += 'k';
+        if (p.castle & CR_BQ) s += 'q';
+    }
+    s += " ";
+    if (p.ep == -1) {
+        s += "-";
+    } else {
+        s += char('a' + (p.ep & 7));
+        s += char('1' + (p.ep >> 3));
+    }
+    s += " " + std::to_string(p.halfmove) + " " + std::to_string(p.fullmove);
+    return s;
+}
+
+static std::string moveToStr(Move m) {
+    std::string s;
+    int f = mFrom(m), t = mTo(m);
+    s += char('a' + (f & 7));
+    s += char('1' + (f >> 3));
+    s += char('a' + (t & 7));
+    s += char('1' + (t >> 3));
+    if (mPromo(m)) s += "nbrq"[mPromo(m) - 1];
+    return s;
+}
+
+// ----------------------------------------------------------------------------
+//  Attacks, move generation, make move
+// ----------------------------------------------------------------------------
+static inline bool attackedBy(const Position& p, int sq, int by, U64 occ) {
+    if (pawnAtt[by ^ 1][sq] & p.bb[by * 6 + PAWN]) return true;
+    if (knightAtt[sq] & p.bb[by * 6 + KNIGHT]) return true;
+    if (kingAtt[sq] & p.bb[by * 6 + KING]) return true;
+    U64 bq = p.bb[by * 6 + BISHOP] | p.bb[by * 6 + QUEEN];
+    if (bq && (bishopAtt(sq, occ) & bq)) return true;
+    U64 rq = p.bb[by * 6 + ROOK] | p.bb[by * 6 + QUEEN];
+    if (rq && (rookAtt(sq, occ) & rq)) return true;
+    return false;
+}
+static inline bool isInCheck(const Position& p) { return attackedBy(p, kingSq(p, p.side), p.side ^ 1, occAll(p)); }
+
+// Pseudo-legal move generation. capsOnly: captures + queen promotions (for quiescence).
+static void genMoves(const Position& p, MoveList& ml, bool capsOnly) {
+    const int us = p.side, them = us ^ 1;
+    const U64 all = occAll(p);
+    const U64 enemy = p.occ[them], own = p.occ[us];
+
+    U64 pawns = p.bb[us * 6 + PAWN];
+    const int up = us == WHITE ? 8 : -8;
+    const int promoRank = us == WHITE ? 6 : 1;
+    const int startRank = us == WHITE ? 1 : 6;
+    const int lowPromo = capsOnly ? QUEEN : KNIGHT;
+    while (pawns) {
+        int from = popLsb(pawns);
+        int r = from >> 3;
+        int to = from + up;
+        if (!(all & bit(to))) {
+            if (r == promoRank) {
+                for (int pr = QUEEN; pr >= lowPromo; pr--) ml.add(makeMoveCode(from, to, pr));
+            } else if (!capsOnly) {
+                ml.add(makeMoveCode(from, to));
+                if (r == startRank && !(all & bit(to + up))) ml.add(makeMoveCode(from, to + up, 0, F_DOUBLE));
+            }
+        }
+        U64 att = pawnAtt[us][from] & enemy;
+        while (att) {
+            int t = popLsb(att);
+            if (r == promoRank) {
+                for (int pr = QUEEN; pr >= lowPromo; pr--) ml.add(makeMoveCode(from, t, pr));
+            } else {
+                ml.add(makeMoveCode(from, t));
+            }
+        }
+        if (p.ep != -1 && (pawnAtt[us][from] & bit(p.ep))) ml.add(makeMoveCode(from, p.ep, 0, F_EP));
+    }
+
+    for (int t = KNIGHT; t <= KING; t++) {
+        U64 b = p.bb[us * 6 + t];
+        while (b) {
+            int from = popLsb(b);
+            U64 att;
+            switch (t) {
+                case KNIGHT: att = knightAtt[from]; break;
+                case BISHOP: att = bishopAtt(from, all); break;
+                case ROOK: att = rookAtt(from, all); break;
+                case QUEEN: att = bishopAtt(from, all) | rookAtt(from, all); break;
+                default: att = kingAtt[from]; break;
+            }
+            att &= capsOnly ? enemy : ~own;
+            while (att) ml.add(makeMoveCode(from, popLsb(att)));
+        }
+    }
+
+    if (!capsOnly && p.castle) {
+        if (us == WHITE) {
+            if ((p.castle & CR_WK) && !(all & (bit(5) | bit(6))) && !attackedBy(p, 4, them, all) &&
+                !attackedBy(p, 5, them, all) && !attackedBy(p, 6, them, all))
+                ml.add(makeMoveCode(4, 6, 0, F_CASTLE));
+            if ((p.castle & CR_WQ) && !(all & (bit(1) | bit(2) | bit(3))) && !attackedBy(p, 4, them, all) &&
+                !attackedBy(p, 3, them, all) && !attackedBy(p, 2, them, all))
+                ml.add(makeMoveCode(4, 2, 0, F_CASTLE));
+        } else {
+            if ((p.castle & CR_BK) && !(all & (bit(61) | bit(62))) && !attackedBy(p, 60, them, all) &&
+                !attackedBy(p, 61, them, all) && !attackedBy(p, 62, them, all))
+                ml.add(makeMoveCode(60, 62, 0, F_CASTLE));
+            if ((p.castle & CR_BQ) && !(all & (bit(57) | bit(58) | bit(59))) && !attackedBy(p, 60, them, all) &&
+                !attackedBy(p, 59, them, all) && !attackedBy(p, 58, them, all))
+                ml.add(makeMoveCode(60, 58, 0, F_CASTLE));
+        }
+    }
+}
+
+// Applies a pseudo-legal move. The caller must check legality afterwards
+// (own king not attacked) with kingExposed().
+static void makeMove(Position& p, Move m) {
+    const int us = p.side, them = us ^ 1;
+    const int from = mFrom(m), to = mTo(m), promo = mPromo(m), flags = mFlags(m);
+    const int pc = p.board[from];
+    if (p.ep != -1) p.key ^= zEp[p.ep & 7];
+    p.key ^= zCastle[p.castle];
+    p.ep = -1;
+    p.halfmove++;
+    if (p.board[to] != NO_PIECE) {
+        removePiece(p, to);
+        p.halfmove = 0;
+    }
+    if (typeOf(pc) == PAWN) p.halfmove = 0;
+    movePiece(p, from, to);
+    if (flags & F_EP) removePiece(p, to + (us == WHITE ? -8 : 8));
+    if (promo) {
+        removePiece(p, to);
+        putPiece(p, us * 6 + promo, to);
+    }
+    if (flags & F_CASTLE) {
+        if (to == 6) movePiece(p, 7, 5);
+        else if (to == 2) movePiece(p, 0, 3);
+        else if (to == 62) movePiece(p, 63, 61);
+        else if (to == 58) movePiece(p, 56, 59);
+    }
+    if (flags & F_DOUBLE) {
+        int epSq = (from + to) / 2;
+        if (pawnAtt[us][epSq] & p.bb[them * 6 + PAWN]) {
+            p.ep = epSq;
+            p.key ^= zEp[epSq & 7];
+        }
+    }
+    p.castle &= castleMask[from] & castleMask[to];
+    p.key ^= zCastle[p.castle];
+    p.side = them;
+    p.key ^= zSide;
+    if (us == BLACK) p.fullmove++;
+}
+
+static inline bool kingExposed(const Position& p, int mover) {
+    return attackedBy(p, kingSq(p, mover), mover ^ 1, occAll(p));
+}
+
+static void makeNull(Position& p) {
+    if (p.ep != -1) {
+        p.key ^= zEp[p.ep & 7];
+        p.ep = -1;
+    }
+    p.side ^= 1;
+    p.key ^= zSide;
+    p.halfmove++;
+}
+
+static void genLegal(const Position& p, MoveList& out) {
+    MoveList ml;
+    genMoves(p, ml, false);
+    for (int i = 0; i < ml.count; i++) {
+        Position np = p;
+        makeMove(np, ml.moves[i]);
+        if (!kingExposed(np, p.side)) out.add(ml.moves[i]);
+    }
+}
+
+static Move parseMove(const Position& p, const std::string& str) {
+    MoveList ml;
+    genLegal(p, ml);
+    for (int i = 0; i < ml.count; i++)
+        if (moveToStr(ml.moves[i]) == str) return ml.moves[i];
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+//  Perft
+// ----------------------------------------------------------------------------
+static U64 perft(const Position& p, int depth) {
+    MoveList ml;
+    genMoves(p, ml, false);
+    U64 n = 0;
+    for (int i = 0; i < ml.count; i++) {
+        Position np = p;
+        makeMove(np, ml.moves[i]);
+        if (kingExposed(np, p.side)) continue;
+        n += depth == 1 ? 1 : perft(np, depth - 1);
+    }
+    return n;
+}
+
+struct PerftCase {
+    const char* fen;
+    int depth;
+    U64 nodes;
+};
+static const PerftCase PERFT_CASES[] = {
+    {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5, 4865609ULL},
+    {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4, 4085603ULL},
+    {"8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5, 674624ULL},
+    {"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422333ULL},
+    {"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2103487ULL},
+    {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4, 3894594ULL},
+};
+
+static bool perftSuite() {
+    bool ok = true;
+    for (const PerftCase& c : PERFT_CASES) {
+        Position p;
+        setFen(p, c.fen);
+        U64 n = perft(p, c.depth);
+        bool good = n == c.nodes;
+        ok &= good;
+        std::printf("%s depth %d: %llu (expected %llu) %s\n", good ? "OK  " : "FAIL", c.depth, (unsigned long long)n,
+                    (unsigned long long)c.nodes, c.fen);
+    }
+    std::printf(ok ? "perft suite: ALL PASSED\n" : "perft suite: FAILED\n");
+    std::fflush(stdout);
+    return ok;
+}
+
+// ----------------------------------------------------------------------------
+//  Evaluation (tapered material + piece-square tables)
+// ----------------------------------------------------------------------------
+// Tables are written from White's point of view, rank 8 first.
+static const int MAT[6] = {100, 320, 330, 500, 900, 0};
+static const int PHASE[6] = {0, 1, 1, 2, 4, 0};
+static const int PST[5][64] = {
+    {// pawn
+     0, 0, 0, 0, 0, 0, 0, 0, 50, 50, 50, 50, 50, 50, 50, 50, 10, 10, 20, 30, 30, 20, 10, 10, 5, 5, 10, 25, 25, 10, 5, 5,
+     0, 0, 0, 20, 20, 0, 0, 0, 5, -5, -10, 0, 0, -10, -5, 5, 5, 10, 10, -20, -20, 10, 10, 5, 0, 0, 0, 0, 0, 0, 0, 0},
+    {// knight
+     -50, -40, -30, -30, -30, -30, -40, -50, -40, -20, 0, 0, 0, 0, -20, -40, -30, 0, 10, 15, 15, 10, 0, -30, -30, 5, 15,
+     20, 20, 15, 5, -30, -30, 0, 15, 20, 20, 15, 0, -30, -30, 5, 10, 15, 15, 10, 5, -30, -40, -20, 0, 5, 5, 0, -20, -40,
+     -50, -40, -30, -30, -30, -30, -40, -50},
+    {// bishop
+     -20, -10, -10, -10, -10, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 10, 10, 5, 0, -10, -10, 5, 5, 10, 10,
+     5, 5, -10, -10, 0, 10, 10, 10, 10, 0, -10, -10, 10, 10, 10, 10, 10, 10, -10, -10, 5, 0, 0, 0, 0, 5, -10, -20, -10,
+     -10, -10, -10, -10, -10, -20},
+    {// rook
+     0, 0, 0, 0, 0, 0, 0, 0, 5, 10, 10, 10, 10, 10, 10, 5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0,
+     0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, -5, 0, 0, 0, 0, 0, 0, -5, 0, 0, 0, 5, 5, 0, 0, 0},
+    {// queen
+     -20, -10, -10, -5, -5, -10, -10, -20, -10, 0, 0, 0, 0, 0, 0, -10, -10, 0, 5, 5, 5, 5, 0, -10, -5, 0, 5, 5, 5, 5, 0,
+     -5, 0, 0, 5, 5, 5, 5, 0, -5, -10, 5, 5, 5, 5, 5, 0, -10, -10, 0, 5, 0, 0, 0, 0, -10, -20, -10, -10, -5, -5, -10,
+     -10, -20}};
+static const int KING_MG[64] = {-30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30,
+                                -30, -40, -40, -50, -50, -40, -40, -30, -30, -40, -40, -50, -50, -40, -40, -30,
+                                -20, -30, -30, -40, -40, -30, -30, -20, -10, -20, -20, -20, -20, -20, -20, -10,
+                                20,  20,  0,   0,   0,   0,   20,  20,  20,  30,  10,  0,   0,   10,  30,  20};
+static const int KING_EG[64] = {-50, -40, -30, -20, -20, -30, -40, -50, -30, -20, -10, 0,   0,   -10, -20, -30,
+                                -30, -10, 20,  30,  30,  20,  -10, -30, -30, -10, 30,  40,  40,  30,  -10, -30,
+                                -30, -10, 30,  40,  40,  30,  -10, -30, -30, -10, 20,  30,  30,  20,  -10, -30,
+                                -30, -30, 0,   0,   0,   0,   -30, -30, -50, -30, -30, -30, -30, -30, -30, -50};
+
+static int evaluate(const Position& p) {
+    U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
+    if (!heavy && popcnt(occAll(p)) <= 3) return 0;  // K vs K, K+minor vs K
+    int mg = 0, eg = 0, phase = 0;
+    for (int c = 0; c < 2; c++) {
+        const int sign = c == WHITE ? 1 : -1;
+        for (int t = 0; t < 6; t++) {
+            U64 b = p.bb[c * 6 + t];
+            while (b) {
+                int sq = popLsb(b);
+                int idx = c == WHITE ? (sq ^ 56) : sq;
+                if (t == KING) {
+                    mg += sign * KING_MG[idx];
+                    eg += sign * KING_EG[idx];
+                } else {
+                    int v = MAT[t] + PST[t][idx];
+                    mg += sign * v;
+                    eg += sign * v;
+                    phase += PHASE[t];
+                }
+            }
+        }
+        if (popcnt(p.bb[c * 6 + BISHOP]) >= 2) {
+            mg += sign * 30;
+            eg += sign * 40;
+        }
+    }
+    if (phase > 24) phase = 24;
+    int score = (mg * phase + eg * (24 - phase)) / 24;
+    return (p.side == WHITE ? score : -score) + 10;  // +10 tempo
+}
+
+// ----------------------------------------------------------------------------
+//  Search
+// ----------------------------------------------------------------------------
+static const int MAX_PLY = 128;
+static const int MATE = 32000;
+static const int MATE_IN_MAX = MATE - MAX_PLY;
+static const int INF = 32001;
+
+enum { TT_NONE = 0, TT_LOWER = 1, TT_UPPER = 2, TT_EXACT = 3 };
+struct TTEntry {
+    U64 key;
+    Move move;
+    int16_t score;
+    int8_t depth;
+    uint8_t flag;
+};
+static std::vector<TTEntry> tt;
+static U64 ttMask = 0;
+
+static void ttResize(size_t mb) {
+    size_t n = mb * 1024 * 1024 / sizeof(TTEntry);
+    size_t p = 1;
+    while (p * 2 <= n) p *= 2;
+    tt.assign(p, TTEntry{0, 0, 0, 0, 0});
+    ttMask = p - 1;
+}
+static void ttClear() { std::fill(tt.begin(), tt.end(), TTEntry{0, 0, 0, 0, 0}); }
+static inline int scoreToTT(int s, int ply) { return s >= MATE_IN_MAX ? s + ply : (s <= -MATE_IN_MAX ? s - ply : s); }
+static inline int scoreFromTT(int s, int ply) { return s >= MATE_IN_MAX ? s - ply : (s <= -MATE_IN_MAX ? s + ply : s); }
+
+typedef std::chrono::steady_clock Clock;
+static Clock::time_point startTime;
+static int64_t softMs = 0, hardMs = 0;
+static uint64_t nodeLimit = 0;
+static uint64_t nodes = 0;
+static std::atomic<bool> stopFlag(false);
+static bool quietMode = false;
+static int moveOverhead = 30;
+
+static int history[2][64][64];
+static Move killers[MAX_PLY + 2][2];
+static Move pvTable[MAX_PLY + 2][MAX_PLY + 2];
+static int pvLen[MAX_PLY + 2];
+static U64 keyStack[4096 + MAX_PLY];
+static int keyCount = 0;
+static int lmrTable[64][64];
+
+static void initSearch() {
+    for (int d = 0; d < 64; d++)
+        for (int m = 0; m < 64; m++)
+            lmrTable[d][m] = (d < 1 || m < 1) ? 0 : (int)(0.75 + std::log((double)d) * std::log((double)m) / 2.25);
+}
+
+static inline int64_t elapsedMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - startTime).count();
+}
+static void checkLimits() {
+    if (nodeLimit && nodes >= nodeLimit) stopFlag = true;
+    else if (hardMs > 0 && elapsedMs() >= hardMs) stopFlag = true;
+}
+
+static bool isRepetition(const Position& p) {
+    int n = keyCount;
+    int limit = std::min(p.halfmove, n - 1);
+    for (int i = 4; i <= limit; i += 2)
+        if (keyStack[n - 1 - i] == p.key) return true;
+    return false;
+}
+
+static inline bool hasNonPawn(const Position& p, int c) {
+    return (p.occ[c] & ~(p.bb[c * 6 + PAWN] | p.bb[c * 6 + KING])) != 0;
+}
+
+static const int VICTIM_VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
+
+static void scoreMoves(const Position& p, MoveList& ml, Move ttMove, int ply) {
+    const int us = p.side;
+    for (int i = 0; i < ml.count; i++) {
+        Move m = ml.moves[i];
+        int from = mFrom(m), to = mTo(m);
+        int sc;
+        if (m == ttMove) {
+            sc = 2000000;
+        } else if (mPromo(m)) {
+            sc = mPromo(m) == QUEEN ? 1100000 : -100000;
+        } else {
+            int victim = (mFlags(m) & F_EP) ? PAWN : (p.board[to] != NO_PIECE ? typeOf(p.board[to]) : NO_TYPE);
+            if (victim != NO_TYPE) {
+                int attacker = typeOf(p.board[from]);
+                sc = 1000000 + victim * 16 + (5 - attacker);
+            } else if (m == killers[ply][0]) {
+                sc = 900000;
+            } else if (m == killers[ply][1]) {
+                sc = 800000;
+            } else {
+                sc = history[us][from][to];
+            }
+        }
+        ml.scores[i] = sc;
+    }
+}
+
+static inline void pickMove(MoveList& ml, int i) {
+    int best = i;
+    for (int j = i + 1; j < ml.count; j++)
+        if (ml.scores[j] > ml.scores[best]) best = j;
+    if (best != i) {
+        std::swap(ml.moves[i], ml.moves[best]);
+        std::swap(ml.scores[i], ml.scores[best]);
+    }
+}
+
+static inline void updateHistory(int c, Move m, int bonus) {
+    int& h = history[c][mFrom(m)][mTo(m)];
+    h += bonus - h * std::abs(bonus) / 16384;
+}
+
+static int qsearch(Position& pos, int alpha, int beta, int ply) {
+    pvLen[ply] = ply;
+    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    nodes++;
+    if ((nodes & 2047) == 0) checkLimits();
+    if (pos.halfmove >= 100) return 0;
+    if (ply >= MAX_PLY - 1) return evaluate(pos);
+
+    const bool inCheck = isInCheck(pos);
+    int best = -INF;
+    int standPat = 0;
+    if (!inCheck) {
+        standPat = best = evaluate(pos);
+        if (best >= beta) return best;
+        if (best > alpha) alpha = best;
+    }
+    MoveList ml;
+    genMoves(pos, ml, !inCheck);
+    scoreMoves(pos, ml, 0, ply);
+    int legal = 0;
+    for (int i = 0; i < ml.count; i++) {
+        pickMove(ml, i);
+        Move m = ml.moves[i];
+        if (!inCheck && !mPromo(m)) {
+            int victim = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[mTo(m)]);
+            if (standPat + VICTIM_VAL[victim] + 200 < alpha) continue;  // delta pruning
+        }
+        Position np = pos;
+        makeMove(np, m);
+        if (kingExposed(np, pos.side)) continue;
+        legal++;
+        int score = -qsearch(np, -beta, -alpha, ply + 1);
+        if (stopFlag.load(std::memory_order_relaxed)) return 0;
+        if (score > best) {
+            best = score;
+            if (score > alpha) {
+                alpha = score;
+                if (alpha >= beta) break;
+            }
+        }
+    }
+    if (inCheck && legal == 0) return -MATE + ply;
+    return best;
+}
+
+static int negamax(Position& pos, int depth, int alpha, int beta, int ply, bool allowNull) {
+    pvLen[ply] = ply;
+    if (stopFlag.load(std::memory_order_relaxed)) return 0;
+    const bool pvNode = (beta - alpha) > 1;
+    const bool root = (ply == 0);
+    const int us = pos.side;
+    const bool inCheck = isInCheck(pos);
+
+    if (!root) {
+        if (pos.halfmove >= 100 || isRepetition(pos)) return 0;
+        if (ply >= MAX_PLY - 1) return inCheck ? 0 : evaluate(pos);
+        alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
+        beta = std::min(beta, MATE - ply - 1);
+        if (alpha >= beta) return alpha;
+    }
+    if (inCheck) depth++;  // check extension
+    if (depth <= 0) return qsearch(pos, alpha, beta, ply);
+
+    nodes++;
+    if ((nodes & 2047) == 0) checkLimits();
+
+    // Transposition table
+    Move ttMove = 0;
+    {
+        TTEntry& te = tt[pos.key & ttMask];
+        if (te.key == pos.key) {
+            ttMove = te.move;
+            if (!pvNode && te.depth >= depth) {
+                int ts = scoreFromTT(te.score, ply);
+                if (te.flag == TT_EXACT || (te.flag == TT_LOWER && ts >= beta) || (te.flag == TT_UPPER && ts <= alpha))
+                    return ts;
+            }
+        }
+    }
+
+    int staticEval = inCheck ? 0 : evaluate(pos);
+    if (!pvNode && !inCheck) {
+        // Reverse futility pruning
+        if (depth <= 6 && staticEval - 80 * depth >= beta) return staticEval;
+        // Null-move pruning
+        if (allowNull && depth >= 3 && staticEval >= beta && hasNonPawn(pos, us)) {
+            int R = 3 + depth / 4 + std::min((staticEval - beta) / 200, 2);
+            Position np = pos;
+            makeNull(np);
+            keyStack[keyCount++] = np.key;
+            int sc = -negamax(np, depth - 1 - R, -beta, -beta + 1, ply + 1, false);
+            keyCount--;
+            if (stopFlag.load(std::memory_order_relaxed)) return 0;
+            if (sc >= beta) return sc >= MATE_IN_MAX ? beta : sc;
+        }
+    }
+
+    MoveList ml;
+    genMoves(pos, ml, false);
+    scoreMoves(pos, ml, ttMove, ply);
+
+    int bestScore = -INF;
+    Move bestMove = 0;
+    const int origAlpha = alpha;
+    int legal = 0;
+    Move quietsTried[64];
+    int nQuiets = 0;
+
+    for (int i = 0; i < ml.count; i++) {
+        pickMove(ml, i);
+        Move m = ml.moves[i];
+        Position np = pos;
+        makeMove(np, m);
+        if (kingExposed(np, us)) continue;
+        legal++;
+
+        const bool isCap = pos.board[mTo(m)] != NO_PIECE || (mFlags(m) & F_EP);
+        const bool quiet = !isCap && !mPromo(m);
+        bool givesCheck = false;
+        if (quiet && legal > 1) givesCheck = isInCheck(np);
+
+        // Shallow-depth pruning of quiet moves
+        if (!root && !pvNode && !inCheck && quiet && !givesCheck && bestScore > -MATE_IN_MAX) {
+            if (depth <= 3 && staticEval + 120 * depth <= alpha) continue;       // futility
+            if (depth <= 3 && legal > 4 + depth * depth) continue;               // late move pruning
+        }
+
+        keyStack[keyCount++] = np.key;
+        const int newDepth = depth - 1;
+        int score;
+        if (legal == 1) {
+            score = -negamax(np, newDepth, -beta, -alpha, ply + 1, true);
+        } else {
+            int r = 0;
+            if (depth >= 3 && legal >= 4 && quiet) {
+                r = lmrTable[std::min(depth, 63)][std::min(legal, 63)];
+                if (pvNode) r--;
+                if (inCheck) r--;
+                if (givesCheck) r--;
+                if (m == killers[ply][0] || m == killers[ply][1]) r--;
+                if (r < 0) r = 0;
+                if (r > newDepth - 1) r = std::max(0, newDepth - 1);
+            }
+            score = -negamax(np, newDepth - r, -alpha - 1, -alpha, ply + 1, true);
+            if (score > alpha && r > 0) score = -negamax(np, newDepth, -alpha - 1, -alpha, ply + 1, true);
+            if (score > alpha && score < beta) score = -negamax(np, newDepth, -beta, -alpha, ply + 1, true);
+        }
+        keyCount--;
+        if (stopFlag.load(std::memory_order_relaxed)) return 0;
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestMove = m;
+            if (score > alpha) {
+                alpha = score;
+                pvTable[ply][ply] = m;
+                for (int j = ply + 1; j < pvLen[ply + 1]; j++) pvTable[ply][j] = pvTable[ply + 1][j];
+                pvLen[ply] = pvLen[ply + 1];
+                if (alpha >= beta) {
+                    if (quiet) {
+                        int bonus = std::min(depth * depth, 400);
+                        updateHistory(us, m, bonus);
+                        for (int j = 0; j < nQuiets; j++) updateHistory(us, quietsTried[j], -bonus);
+                        if (killers[ply][0] != m) {
+                            killers[ply][1] = killers[ply][0];
+                            killers[ply][0] = m;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if (quiet && nQuiets < 64) quietsTried[nQuiets++] = m;
+    }
+
+    if (legal == 0) return inCheck ? -MATE + ply : 0;
+
+    TTEntry& te = tt[pos.key & ttMask];
+    int flag = bestScore >= beta ? TT_LOWER : (bestScore > origAlpha ? TT_EXACT : TT_UPPER);
+    if (te.key != pos.key || depth >= te.depth || flag == TT_EXACT) {
+        te.key = pos.key;
+        te.move = bestMove;
+        te.score = (int16_t)scoreToTT(bestScore, ply);
+        te.depth = (int8_t)std::min(depth, 127);
+        te.flag = (uint8_t)flag;
+    }
+    return bestScore;
+}
+
+struct Limits {
+    int64_t wtime = -1, btime = -1, winc = 0, binc = 0, movetime = -1;
+    int movestogo = 0;
+    int depth = 0;
+    uint64_t nodes = 0;
+    bool infinite = false;
+};
+
+static std::string scoreStr(int s) {
+    if (s >= MATE_IN_MAX) return "mate " + std::to_string((MATE - s + 1) / 2);
+    if (s <= -MATE_IN_MAX) return "mate -" + std::to_string((MATE + s + 1) / 2);
+    return "cp " + std::to_string(s);
+}
+
+static void clearSearchData() {
+    std::memset(history, 0, sizeof(history));
+    std::memset(killers, 0, sizeof(killers));
+}
+
+static Move runSearch(const Position& root, const Limits& lim) {
+    startTime = Clock::now();
+    nodes = 0;
+    nodeLimit = lim.nodes;
+    std::memset(killers, 0, sizeof(killers));
+    for (int c = 0; c < 2; c++)
+        for (int a = 0; a < 64; a++)
+            for (int b = 0; b < 64; b++) history[c][a][b] /= 2;
+
+    // Time management
+    softMs = hardMs = 0;
+    const bool timed = !lim.infinite && lim.depth == 0 && lim.nodes == 0;
+    if (lim.movetime > 0) {
+        softMs = hardMs = std::max<int64_t>(1, lim.movetime - moveOverhead);
+    } else if (timed) {
+        int64_t myTime = root.side == WHITE ? lim.wtime : lim.btime;
+        int64_t myInc = root.side == WHITE ? lim.winc : lim.binc;
+        if (myTime >= 0) {
+            int mtg = lim.movestogo > 0 ? std::min(lim.movestogo, 40) : 30;
+            int64_t base = myTime / mtg + myInc * 3 / 4;
+            int64_t avail = std::max<int64_t>(1, myTime - moveOverhead);
+            hardMs = std::max<int64_t>(1, std::min(base * 4, avail * 6 / 10));
+            softMs = std::max<int64_t>(1, std::min(base, hardMs));
+        }
+    }
+
+    MoveList legalMoves;
+    genLegal(root, legalMoves);
+    if (legalMoves.count == 0) return 0;
+    Move best = legalMoves.moves[0];
+    if (legalMoves.count == 1 && softMs > 0) return best;  // forced move
+
+    Position pos = root;
+    int prevScore = 0;
+    const int maxDepth = lim.depth > 0 ? std::min(lim.depth, MAX_PLY - 2) : MAX_PLY - 2;
+    for (int d = 1; d <= maxDepth; d++) {
+        int alpha = -INF, beta = INF, delta = 25;
+        if (d >= 5) {
+            alpha = std::max(prevScore - delta, -INF);
+            beta = std::min(prevScore + delta, INF);
+        }
+        int score = 0;
+        while (true) {
+            score = negamax(pos, d, alpha, beta, 0, false);
+            if (stopFlag.load(std::memory_order_relaxed)) break;
+            if (score <= alpha) {
+                beta = (alpha + beta) / 2;
+                alpha = std::max(score - delta, -INF);
+            } else if (score >= beta) {
+                beta = std::min(score + delta, INF);
+            } else {
+                break;
+            }
+            delta += delta / 2 + 5;
+        }
+        if (stopFlag.load(std::memory_order_relaxed)) break;
+        if (pvLen[0] > 0 && pvTable[0][0] != 0) best = pvTable[0][0];
+        prevScore = score;
+
+        if (!quietMode) {
+            int64_t ms = elapsedMs();
+            std::string pv;
+            for (int i = 0; i < pvLen[0]; i++) pv += " " + moveToStr(pvTable[0][i]);
+            std::printf("info depth %d score %s nodes %llu nps %llu time %lld pv%s\n", d, scoreStr(score).c_str(),
+                        (unsigned long long)nodes, (unsigned long long)(ms > 0 ? nodes * 1000 / ms : nodes),
+                        (long long)ms, pv.c_str());
+            std::fflush(stdout);
+        }
+        if (softMs > 0 && elapsedMs() >= softMs * 6 / 10) break;
+        if (timed && std::abs(score) >= MATE_IN_MAX) break;
+    }
+    return best;
+}
+
+// ----------------------------------------------------------------------------
+//  UCI
+// ----------------------------------------------------------------------------
+static Position rootPos;
+static std::thread searchThread;
+
+static void stopAndJoin() {
+    stopFlag = true;
+    if (searchThread.joinable()) searchThread.join();
+}
+
+static void startSearch(const Position& p, const Limits& lim) {
+    stopAndJoin();
+    stopFlag = false;
+    searchThread = std::thread([p, lim]() {
+        Move best = runSearch(p, lim);
+        if (lim.infinite)
+            while (!stopFlag.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::printf("bestmove %s\n", best ? moveToStr(best).c_str() : "0000");
+        std::fflush(stdout);
+    });
+}
+
+static void setPosition(std::istringstream& is) {
+    std::string tok;
+    is >> tok;
+    Position p;
+    if (tok == "startpos") {
+        setFen(p, START_FEN);
+        is >> tok;  // "moves" or end
+    } else if (tok == "fen") {
+        std::string fen;
+        while (is >> tok && tok != "moves") fen += tok + " ";
+        if (!setFen(p, fen)) return;
+    } else {
+        return;
+    }
+    keyCount = 0;
+    keyStack[keyCount++] = p.key;
+    if (tok == "moves") {
+        while (is >> tok) {
+            Move m = parseMove(p, tok);
+            if (!m || keyCount >= 4096) break;
+            makeMove(p, m);
+            keyStack[keyCount++] = p.key;
+        }
+    }
+    rootPos = p;
+}
+
+static void printBoard(const Position& p) {
+    for (int r = 7; r >= 0; r--) {
+        std::printf("%d ", r + 1);
+        for (int f = 0; f < 8; f++) {
+            int pc = p.board[r * 8 + f];
+            std::printf(" %c", pc == NO_PIECE ? '.' : "PNBRQKpnbrqk"[pc]);
+        }
+        std::printf("\n");
+    }
+    std::printf("   a b c d e f g h\nFEN: %s\nKey: %016llx\n", getFen(p).c_str(), (unsigned long long)p.key);
+    std::fflush(stdout);
+}
+
+static const char* BENCH_FENS[] = {
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+    "r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 0 9",
+    "8/8/4k3/8/2p5/2P1K3/8/8 w - - 0 1",
+};
+
+static void bench(int depth) {
+    quietMode = true;
+    uint64_t total = 0;
+    auto t0 = Clock::now();
+    for (const char* fen : BENCH_FENS) {
+        Position p;
+        setFen(p, fen);
+        keyCount = 0;
+        keyStack[keyCount++] = p.key;
+        ttClear();
+        std::memset(history, 0, sizeof(history));
+        stopFlag = false;
+        Limits lim;
+        lim.depth = depth;
+        runSearch(p, lim);
+        total += nodes;
+    }
+    quietMode = false;
+    int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    std::printf("Nodes searched: %llu\nTime (ms): %lld\nNodes/second: %llu\n", (unsigned long long)total, (long long)ms,
+                (unsigned long long)(ms > 0 ? total * 1000 / ms : total));
+    std::fflush(stdout);
+}
+
+// returns false when the engine should exit
+static bool handleCommand(const std::string& line) {
+    std::istringstream is(line);
+    std::string cmd;
+    if (!(is >> cmd)) return true;
+
+    if (cmd == "uci") {
+        std::printf("id name %s %s\nid author CAT ZERO developers\n", ENGINE_NAME, ENGINE_VERSION);
+        std::printf("option name Hash type spin default 16 min 1 max 4096\n");
+        std::printf("option name Move Overhead type spin default 30 min 0 max 5000\n");
+        std::printf("uciok\n");
+    } else if (cmd == "isready") {
+        std::printf("readyok\n");
+    } else if (cmd == "ucinewgame") {
+        stopAndJoin();
+        ttClear();
+        clearSearchData();
+        setFen(rootPos, START_FEN);
+        keyCount = 0;
+        keyStack[keyCount++] = rootPos.key;
+    } else if (cmd == "setoption") {
+        std::string tok, name, value;
+        is >> tok;  // "name"
+        while (is >> tok && tok != "value") name += (name.empty() ? "" : " ") + tok;
+        while (is >> tok) value += (value.empty() ? "" : " ") + tok;
+        if (name == "Hash") {
+            stopAndJoin();
+            ttResize((size_t)std::max(1, std::atoi(value.c_str())));
+        } else if (name == "Move Overhead") {
+            moveOverhead = std::max(0, std::atoi(value.c_str()));
+        }
+    } else if (cmd == "position") {
+        stopAndJoin();
+        setPosition(is);
+    } else if (cmd == "go") {
+        Limits lim;
+        std::string tok;
+        bool isPerft = false;
+        int perftDepth = 0;
+        while (is >> tok) {
+            if (tok == "wtime") is >> lim.wtime;
+            else if (tok == "btime") is >> lim.btime;
+            else if (tok == "winc") is >> lim.winc;
+            else if (tok == "binc") is >> lim.binc;
+            else if (tok == "movestogo") is >> lim.movestogo;
+            else if (tok == "movetime") is >> lim.movetime;
+            else if (tok == "depth") is >> lim.depth;
+            else if (tok == "nodes") is >> lim.nodes;
+            else if (tok == "infinite") lim.infinite = true;
+            else if (tok == "perft") {
+                isPerft = true;
+                is >> perftDepth;
+            }
+        }
+        if (isPerft) {
+            stopAndJoin();
+            auto t0 = Clock::now();
+            MoveList ml;
+            genLegal(rootPos, ml);
+            U64 total = 0;
+            for (int i = 0; i < ml.count; i++) {
+                Position np = rootPos;
+                makeMove(np, ml.moves[i]);
+                U64 n = perftDepth <= 1 ? 1 : perft(np, perftDepth - 1);
+                total += n;
+                std::printf("%s: %llu\n", moveToStr(ml.moves[i]).c_str(), (unsigned long long)n);
+            }
+            int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+            std::printf("\nNodes searched: %llu\nTime (ms): %lld\n", (unsigned long long)total, (long long)ms);
+        } else {
+            startSearch(rootPos, lim);
+        }
+    } else if (cmd == "stop") {
+        stopAndJoin();
+    } else if (cmd == "quit") {
+        stopAndJoin();
+        return false;
+    } else if (cmd == "d") {
+        printBoard(rootPos);
+    } else if (cmd == "eval") {
+        std::printf("static eval (side to move): %d cp\n", evaluate(rootPos));
+    } else if (cmd == "perft") {
+        int d = 1;
+        is >> d;
+        auto t0 = Clock::now();
+        U64 n = perft(rootPos, std::max(1, d));
+        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+        std::printf("perft(%d) = %llu  (%lld ms)\n", d, (unsigned long long)n, (long long)ms);
+    } else if (cmd == "perftsuite") {
+        if (!perftSuite()) {
+            std::fflush(stdout);
+            std::exit(1);
+        }
+    } else if (cmd == "bench") {
+        int d = 9;
+        is >> d;
+        bench(d);
+    }
+    std::fflush(stdout);
+    return true;
+}
+
+int main(int argc, char** argv) {
+    initTables();
+    initSearch();
+    ttResize(16);
+    clearSearchData();
+    setFen(rootPos, START_FEN);
+    keyCount = 0;
+    keyStack[keyCount++] = rootPos.key;
+
+    if (argc > 1) {  // run a single command given on the command line, e.g. ./cat-zero bench
+        std::string line;
+        for (int i = 1; i < argc; i++) line += std::string(i > 1 ? " " : "") + argv[i];
+        handleCommand(line);
+        stopAndJoin();
+        return 0;
+    }
+
+    std::string line;
+    while (std::getline(std::cin, line))
+        if (!handleCommand(line)) return 0;
+    stopAndJoin();
+    return 0;
+}

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -Wall -Wextra -o cat-zero main.cpp
+
+      - name: Move generator test (perft)
+        run: ./cat-zero perftsuite
+
+      - name: Benchmark
+        run: ./cat-zero bench 10
+
+      - name: Save the engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-linux
+          path: cat-zero
