@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
-#define ENGINE_VERSION "0.1.1"
+#define ENGINE_VERSION "0.2.0"
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -140,8 +140,98 @@ static inline U64 rayAtt(int d, int s, U64 occ) {
     }
     return a;
 }
-static inline U64 bishopAtt(int s, U64 occ) { return rayAtt(1, s, occ) | rayAtt(3, s, occ) | rayAtt(5, s, occ) | rayAtt(7, s, occ); }
-static inline U64 rookAtt(int s, U64 occ) { return rayAtt(0, s, occ) | rayAtt(2, s, occ) | rayAtt(4, s, occ) | rayAtt(6, s, occ); }
+static inline U64 bishopAttSlow(int s, U64 occ) { return rayAtt(1, s, occ) | rayAtt(3, s, occ) | rayAtt(5, s, occ) | rayAtt(7, s, occ); }
+static inline U64 rookAttSlow(int s, U64 occ) { return rayAtt(0, s, occ) | rayAtt(2, s, occ) | rayAtt(4, s, occ) | rayAtt(6, s, occ); }
+
+// ---- Magic bitboards: the magic numbers were found offline, the tables are built at startup ----
+static const U64 ROOK_MAGICS[64] = {
+0x0280008420400018ULL, 0x0280200080400010ULL, 0x4100081420010040ULL, 0x8200104008200600ULL,
+0x1080040002080081ULL, 0x2880010200800400ULL, 0x8280010000800200ULL, 0x5980002100004080ULL,
+0x2008800c81400121ULL, 0x8000808040002000ULL, 0x0084802000841000ULL, 0x0012001046000820ULL,
+0x0023002431000800ULL, 0x0044010860040050ULL, 0x0085000100040200ULL, 0x001c800041001080ULL,
+0x0120008080004000ULL, 0x2c00808020004000ULL, 0x0800820012260140ULL, 0x1010010010090021ULL,
+0x4202020008041020ULL, 0xa800808004000200ULL, 0x0000040038011210ULL, 0x2001020004008041ULL,
+0x0001400480048122ULL, 0x0000200080400080ULL, 0x0140124500200300ULL, 0x2410004040080401ULL,
+0xc920040080800800ULL, 0x00c0040080800200ULL, 0x0405002100520004ULL, 0x0002010600048044ULL,
+0x0010e14000800882ULL, 0x0010002000400058ULL, 0x02168a1000802000ULL, 0x1301001003002048ULL,
+0x0808000a80800400ULL, 0x0082000400808002ULL, 0x0405280214005001ULL, 0x0302008402000041ULL,
+0x0000800040008020ULL, 0x0480500020004000ULL, 0x1409001020010043ULL, 0x0000104200220008ULL,
+0x52020120040a0010ULL, 0x0200020004008080ULL, 0x0408020001008080ULL, 0x02802a81114a000cULL,
+0x08512b0080024100ULL, 0x2040910020400100ULL, 0x0203806001d00480ULL, 0x020900e0d0000900ULL,
+0x0028080080040080ULL, 0x8000020080040080ULL, 0x1040100108020400ULL, 0x80d1210400844600ULL,
+0x0047012013800445ULL, 0x0020802040001101ULL, 0x0020001100244009ULL, 0x80004500a1100009ULL,
+0x0402002010840882ULL, 0xe052004804013082ULL, 0x00020c8810021b0cULL, 0x1000030144241082ULL,
+};
+static const U64 BISHOP_MAGICS[64] = {
+0x000c9004ca040040ULL, 0x1008024082020028ULL, 0x0010010204240401ULL, 0x4014240080808584ULL,
+0x0011104000040054ULL, 0x058c2208c0011000ULL, 0x1080845008040600ULL, 0x0000202210042009ULL,
+0xc0c01320020c8200ULL, 0x0201024801010201ULL, 0x0004041800851908ULL, 0x4000040408900000ULL,
+0x0010011040400000ULL, 0x3271011002112a88ULL, 0x2510341104422004ULL, 0x0000010042422054ULL,
+0x04222004200c0510ULL, 0x0224800234180210ULL, 0x4042020404001200ULL, 0x0008048082004000ULL,
+0x0104005610220000ULL, 0x0800808440504000ULL, 0x02060144020a1260ULL, 0x0001011080484204ULL,
+0x5184464020200400ULL, 0x1004200502028404ULL, 0x4844900008002122ULL, 0x4020080001004008ULL,
+0x1000840088802000ULL, 0x0010008101105004ULL, 0x0200810000880800ULL, 0x1b25090832004100ULL,
+0x4202a02000042880ULL, 0x0010d42051100200ULL, 0x4000108209100400ULL, 0x2100400820420200ULL,
+0x4008022400084100ULL, 0x2022308200410800ULL, 0x409682a200440600ULL, 0x010c010a40202404ULL,
+0x1021440220104013ULL, 0x01088808020148c0ULL, 0x400050c028141000ULL, 0x0460004208020080ULL,
+0x00902010a4010080ULL, 0x6001101000808042ULL, 0x1002100441001098ULL, 0x882400808108020cULL,
+0x40010c0121080499ULL, 0xe006808808420000ULL, 0x8000302108088402ULL, 0x0000280084040890ULL,
+0x4000110810340204ULL, 0xc406900250010404ULL, 0x1040c20882008000ULL, 0x4183080800808800ULL,
+0x200903080a014400ULL, 0x8000020080841084ULL, 0x0402220100824102ULL, 0x010000010820a808ULL,
+0x0002240808102410ULL, 0x020001c090960480ULL, 0xa00060a001820086ULL, 0x0122100906028a08ULL,
+};
+
+struct Magic {
+    U64 mask;
+    U64 magic;
+    U64* att;
+    int shift;
+};
+static Magic rookMg[64], bishopMg[64];
+static U64 rookTable[102400], bishopTable[5248];
+
+static inline U64 bishopAtt(int s, U64 occ) {
+    const Magic& m = bishopMg[s];
+    return m.att[((occ & m.mask) * m.magic) >> m.shift];
+}
+static inline U64 rookAtt(int s, U64 occ) {
+    const Magic& m = rookMg[s];
+    return m.att[((occ & m.mask) * m.magic) >> m.shift];
+}
+
+static U64 relevantMask(int sq, bool bishop) {
+    U64 m = 0;
+    for (int d = bishop ? 1 : 0; d < 8; d += 2) {
+        U64 ray = rayTab[d][sq];
+        if (!ray) continue;
+        int edge = (d <= 2 || d == 7) ? msb(ray) : lsb(ray);  // outermost square of the ray
+        m |= ray & ~bit(edge);
+    }
+    return m;
+}
+
+static void initMagics() {
+    U64* rp = rookTable;
+    U64* bp = bishopTable;
+    for (int sq = 0; sq < 64; sq++) {
+        for (int bishop = 0; bishop < 2; bishop++) {
+            Magic& mg = bishop ? bishopMg[sq] : rookMg[sq];
+            mg.mask = relevantMask(sq, bishop != 0);
+            mg.magic = bishop ? BISHOP_MAGICS[sq] : ROOK_MAGICS[sq];
+            int bits = popcnt(mg.mask);
+            mg.shift = 64 - bits;
+            U64*& ptr = bishop ? bp : rp;
+            mg.att = ptr;
+            ptr += (1ULL << bits);
+            U64 occ = 0;
+            do {
+                int idx = (int)((occ * mg.magic) >> mg.shift);
+                mg.att[idx] = bishop ? bishopAttSlow(sq, occ) : rookAttSlow(sq, occ);
+                occ = (occ - mg.mask) & mg.mask;
+            } while (occ);
+        }
+    }
+}
 
 // ----------------------------------------------------------------------------
 //  Position
@@ -481,6 +571,18 @@ static const PerftCase PERFT_CASES[] = {
 
 static bool perftSuite() {
     bool ok = true;
+    {   // magic lookups must agree with the slow ray method
+        U64 x = 88172645463325252ULL;
+        bool magicOk = true;
+        for (int i = 0; i < 200000 && magicOk; i++) {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            U64 occ = x & (x >> 3 ^ x << 5);
+            int sq = (int)((x >> 20) & 63);
+            if (rookAtt(sq, occ) != rookAttSlow(sq, occ) || bishopAtt(sq, occ) != bishopAttSlow(sq, occ)) magicOk = false;
+        }
+        std::printf(magicOk ? "OK   magic bitboards match the ray method\n" : "FAIL magic bitboards\n");
+        ok &= magicOk;
+    }
     for (const PerftCase& c : PERFT_CASES) {
         Position p;
         setFen(p, c.fen);
@@ -529,35 +631,177 @@ static const int KING_EG[64] = {-50, -40, -30, -20, -20, -30, -40, -50, -30, -20
                                 -30, -10, 30,  40,  40,  30,  -10, -30, -30, -10, 20,  30,  30,  20,  -10, -30,
                                 -30, -30, 0,   0,   0,   0,   -30, -30, -50, -30, -30, -30, -30, -30, -30, -50};
 
+// ---- Extra evaluation tables (built at startup) ----
+static const U64 FILE_A_BB = 0x0101010101010101ULL, FILE_H_BB = 0x8080808080808080ULL;
+static const U64 LIGHT_SQ = 0x55AA55AA55AA55AAULL;
+static U64 FILE_BB[8], ADJ_FILES_BB[8], PASSED_BB[2][64], SPAN_BB[2][64], KING_ZONE_BB[2][64];
+static int DIST[64][64];
+
+static void initEvalTables() {
+    for (int f = 0; f < 8; f++) FILE_BB[f] = FILE_A_BB << f;
+    for (int f = 0; f < 8; f++) ADJ_FILES_BB[f] = (f > 0 ? FILE_BB[f - 1] : 0) | (f < 7 ? FILE_BB[f + 1] : 0);
+    for (int s = 0; s < 64; s++) {
+        int r = s >> 3, f = s & 7;
+        U64 ahead[2] = {0, 0};
+        for (int rr = r + 1; rr < 8; rr++) ahead[WHITE] |= 0xFFULL << (rr * 8);
+        for (int rr = r - 1; rr >= 0; rr--) ahead[BLACK] |= 0xFFULL << (rr * 8);
+        for (int c = 0; c < 2; c++) {
+            SPAN_BB[c][s] = ADJ_FILES_BB[f] & ahead[c];
+            PASSED_BB[c][s] = (FILE_BB[f] | ADJ_FILES_BB[f]) & ahead[c];
+            U64 ring = kingAtt[s] | bit(s);
+            KING_ZONE_BB[c][s] = ring | (c == WHITE ? ring << 8 : ring >> 8);
+        }
+        for (int t = 0; t < 64; t++) DIST[s][t] = std::max(std::abs(r - (t >> 3)), std::abs(f - (t & 7)));
+    }
+}
+
+static inline U64 wpAttacks(U64 p) { return ((p << 7) & ~FILE_H_BB) | ((p << 9) & ~FILE_A_BB); }
+static inline U64 bpAttacks(U64 p) { return ((p >> 7) & ~FILE_A_BB) | ((p >> 9) & ~FILE_H_BB); }
+static inline int centerDist(int sq) { return std::max(std::abs(2 * (sq & 7) - 7), std::abs(2 * (sq >> 3) - 7)) / 2; }
+
+static const int MOB_BASE[4] = {4, 6, 7, 13};  // knight, bishop, rook, queen
+static const int MOB_MG[4] = {4, 5, 2, 1};
+static const int MOB_EG[4] = {4, 5, 4, 2};
+static const int ATK_WEIGHT[4] = {2, 2, 3, 5};
+static const int PASSED_MG[8] = {0, 4, 8, 16, 32, 64, 96, 0};
+static const int PASSED_EG[8] = {0, 8, 16, 32, 64, 120, 180, 0};
+
 static int evaluate(const Position& p) {
+    const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
-    if (!heavy && popcnt(occAll(p)) <= 3) return 0;  // K vs K, K+minor vs K
-    int mg = 0, eg = 0, phase = 0;
+    if (!heavy && popcnt(all) <= 3) return 0;  // K vs K, K+minor vs K
+
+    int mg[2] = {0, 0}, eg[2] = {0, 0}, npm[2] = {0, 0};
+    int phase = 0;
+    int atkUnits[2] = {0, 0}, atkCount[2] = {0, 0};
+    const U64 pawnAttBB[2] = {wpAttacks(p.bb[PAWN]), bpAttacks(p.bb[6 + PAWN])};
+
     for (int c = 0; c < 2; c++) {
-        const int sign = c == WHITE ? 1 : -1;
-        for (int t = 0; t < 6; t++) {
-            U64 b = p.bb[c * 6 + t];
+        const int them = c ^ 1;
+        const U64 ownPawns = p.bb[c * 6 + PAWN], enemyPawns = p.bb[them * 6 + PAWN];
+        const int ksq = kingSq(p, c), eksq = kingSq(p, them);
+        const U64 mobArea = ~(p.occ[c] | pawnAttBB[them]);
+        const U64 zone = KING_ZONE_BB[them][eksq];
+        const int up = c == WHITE ? 8 : -8;
+
+        // pawns
+        U64 b = ownPawns;
+        while (b) {
+            int sq = popLsb(b);
+            int f = sq & 7, rr = c == WHITE ? (sq >> 3) : 7 - (sq >> 3);
+            int idx = c == WHITE ? (sq ^ 56) : sq;
+            int v = MAT[PAWN] + PST[0][idx];
+            mg[c] += v;
+            eg[c] += v;
+            if (FILE_BB[f] & PASSED_BB[c][sq] & ownPawns) { mg[c] -= 8; eg[c] -= 16; }   // doubled
+            if (!(ADJ_FILES_BB[f] & ownPawns)) { mg[c] -= 10; eg[c] -= 12; }              // isolated
+            if (!(PASSED_BB[c][sq] & enemyPawns)) {                                        // passed
+                mg[c] += PASSED_MG[rr];
+                eg[c] += PASSED_EG[rr];
+                int stop = sq + up;
+                eg[c] += (DIST[eksq][stop] - DIST[ksq][stop]) * std::max(0, rr - 1);
+                if (all & bit(stop)) { mg[c] -= PASSED_MG[rr] / 4; eg[c] -= PASSED_EG[rr] / 4; }  // blocked
+            }
+        }
+
+        // knights, bishops, rooks, queens
+        for (int t = KNIGHT; t <= QUEEN; t++) {
+            b = p.bb[c * 6 + t];
+            const int m = t - 1;  // index into the mobility tables
             while (b) {
                 int sq = popLsb(b);
                 int idx = c == WHITE ? (sq ^ 56) : sq;
-                if (t == KING) {
-                    mg += sign * KING_MG[idx];
-                    eg += sign * KING_EG[idx];
-                } else {
-                    int v = MAT[t] + PST[t][idx];
-                    mg += sign * v;
-                    eg += sign * v;
-                    phase += PHASE[t];
+                int rr = c == WHITE ? (sq >> 3) : 7 - (sq >> 3);
+                int v = MAT[t] + PST[t][idx];
+                mg[c] += v;
+                eg[c] += v;
+                npm[c] += MAT[t];
+                phase += PHASE[t];
+                U64 att;
+                switch (t) {
+                    case KNIGHT: att = knightAtt[sq]; break;
+                    case BISHOP: att = bishopAtt(sq, all); break;
+                    case ROOK: att = rookAtt(sq, all); break;
+                    default: att = bishopAtt(sq, all) | rookAtt(sq, all); break;
+                }
+                int n = popcnt(att & mobArea);
+                mg[c] += (n - MOB_BASE[m]) * MOB_MG[m];
+                eg[c] += (n - MOB_BASE[m]) * MOB_EG[m];
+                if (att & zone) {
+                    atkCount[c]++;
+                    atkUnits[c] += ATK_WEIGHT[m] * popcnt(att & zone);
+                }
+                if ((t == KNIGHT || t == BISHOP) && rr >= 3 && rr <= 5 && (pawnAttBB[c] & bit(sq)) &&
+                    !(SPAN_BB[c][sq] & enemyPawns)) {  // outpost
+                    mg[c] += t == KNIGHT ? 20 : 10;
+                    eg[c] += t == KNIGHT ? 12 : 6;
+                }
+                if (t == ROOK) {
+                    U64 fb = FILE_BB[sq & 7];
+                    if (!(fb & ownPawns)) {
+                        bool open = !(fb & enemyPawns);
+                        mg[c] += open ? 20 : 10;
+                        eg[c] += open ? 10 : 5;
+                    }
+                    if (rr == 6) {
+                        int ekr = c == WHITE ? (eksq >> 3) : 7 - (eksq >> 3);
+                        if (ekr == 7 || (enemyPawns & (0xFFULL << (c == WHITE ? 48 : 8)))) { mg[c] += 15; eg[c] += 20; }
+                    }
                 }
             }
         }
-        if (popcnt(p.bb[c * 6 + BISHOP]) >= 2) {
-            mg += sign * 30;
-            eg += sign * 40;
+        if (popcnt(p.bb[c * 6 + BISHOP]) >= 2) { mg[c] += 30; eg[c] += 40; }
+
+        // king: piece-square + pawn shield + open file
+        mg[c] += KING_MG[c == WHITE ? (ksq ^ 56) : ksq];
+        eg[c] += KING_EG[c == WHITE ? (ksq ^ 56) : ksq];
+        int kf = ksq & 7;
+        int shield = 0;
+        for (int f2 = std::max(0, kf - 1); f2 <= std::min(7, kf + 1); f2++) {
+            U64 pf = ownPawns & FILE_BB[f2] & PASSED_BB[c][ksq];
+            if (!pf) {
+                shield += 25;
+            } else {
+                int psq = c == WHITE ? lsb(pf) : msb(pf);
+                int dist = std::abs((psq >> 3) - (ksq >> 3));
+                if (dist >= 3) shield += 12;
+                else if (dist == 2) shield += 4;
+            }
+        }
+        mg[c] -= shield;
+        if (!(FILE_BB[kf] & (ownPawns | enemyPawns))) mg[c] -= 15;
+    }
+
+    // king danger from enemy pieces attacking the king zone
+    for (int c = 0; c < 2; c++) {
+        int them = c ^ 1;
+        if (atkCount[them] >= 2) {
+            int pen = std::min(atkUnits[them] * atkUnits[them] / 10, 400);
+            if (!p.bb[them * 6 + QUEEN]) pen /= 2;
+            mg[c] -= pen;
         }
     }
+
+    // mop-up: drive a lone king to the edge when the other side has a decisive material edge
+    for (int c = 0; c < 2; c++) {
+        int them = c ^ 1;
+        if (npm[them] == 0 && !p.bb[them * 6 + PAWN] && npm[c] >= 500) {
+            int ksq = kingSq(p, c), eksq = kingSq(p, them);
+            int manhattan = std::abs((ksq >> 3) - (eksq >> 3)) + std::abs((ksq & 7) - (eksq & 7));
+            eg[c] += 10 * centerDist(eksq) + 4 * (14 - manhattan);
+        }
+    }
+
+    int egScale = 64;  // opposite-coloured bishops (with pawns only) are drawish
+    if (popcnt(p.bb[BISHOP]) == 1 && popcnt(p.bb[6 + BISHOP]) == 1 && !p.bb[KNIGHT] && !p.bb[6 + KNIGHT] && !p.bb[ROOK] &&
+        !p.bb[6 + ROOK] && !p.bb[QUEEN] && !p.bb[6 + QUEEN] &&
+        (((p.bb[BISHOP] & LIGHT_SQ) != 0) != ((p.bb[6 + BISHOP] & LIGHT_SQ) != 0)))
+        egScale = 32;
+
+    int mgS = mg[0] - mg[1];
+    int egS = (eg[0] - eg[1]) * egScale / 64;
     if (phase > 24) phase = 24;
-    int score = (mg * phase + eg * (24 - phase)) / 24;
+    int score = (mgS * phase + egS * (24 - phase)) / 24;
     return (p.side == WHITE ? score : -score) + 10;  // +10 tempo
 }
 
@@ -1014,6 +1258,47 @@ static void setPosition(std::istringstream& is) {
     rootPos = p;
 }
 
+
+// Colour-flipped copy of a position (used to test that the evaluation is symmetric)
+static Position mirrorPos(const Position& p) {
+    Position q;
+    std::memset(&q, 0, sizeof(q));
+    for (int i = 0; i < 64; i++) q.board[i] = NO_PIECE;
+    for (int sq = 0; sq < 64; sq++) {
+        int pc = p.board[sq];
+        if (pc == NO_PIECE) continue;
+        putPiece(q, pc < 6 ? pc + 6 : pc - 6, sq ^ 56);
+    }
+    q.side = p.side ^ 1;
+    q.castle = ((p.castle & 3) << 2) | ((p.castle >> 2) & 3);
+    q.ep = p.ep == -1 ? -1 : (p.ep ^ 56);
+    q.halfmove = p.halfmove;
+    q.fullmove = p.fullmove;
+    q.key = computeKey(q);
+    return q;
+}
+
+static int evalSymmetryTest() {
+    int bad = 0, total = 0;
+    for (int g = 0; g < 400; g++) {
+        Position p;
+        setFen(p, START_FEN);
+        for (int ply = 0; ply < 120; ply++) {
+            MoveList ml;
+            genLegal(p, ml);
+            if (!ml.count) break;
+            Position m = mirrorPos(p);
+            total++;
+            if (evaluate(p) != evaluate(m)) {
+                if (bad++ < 3) std::printf("MISMATCH %d vs %d  %s\n", evaluate(p), evaluate(m), getFen(p).c_str());
+            }
+            makeMove(p, ml.moves[rnd() % ml.count]);
+        }
+    }
+    std::printf("evaluation symmetry: %d mismatches in %d positions\n", bad, total);
+    return bad;
+}
+
 static void printBoard(const Position& p) {
     for (int r = 7; r >= 0; r--) {
         std::printf("%d ", r + 1);
@@ -1023,7 +1308,7 @@ static void printBoard(const Position& p) {
         }
         std::printf("\n");
     }
-    std::printf("   a b c d e f g h\nFEN: %s\nKey: %016llx\n", getFen(p).c_str(), (unsigned long long)p.key);
+    std::printf("   a b c d e f g h\nFEN: %s\nKey: %016llx\nIn check: %s\n", getFen(p).c_str(), (unsigned long long)p.key, isInCheck(p) ? "yes" : "no");
     std::fflush(stdout);
 }
 
@@ -1141,6 +1426,8 @@ static bool handleCommand(const std::string& line) {
         return false;
     } else if (cmd == "d") {
         printBoard(rootPos);
+    } else if (cmd == "evalsym") {
+        evalSymmetryTest();
     } else if (cmd == "eval") {
         std::printf("static eval (side to move): %d cp\n", evaluate(rootPos));
     } else if (cmd == "perft") {
@@ -1166,6 +1453,8 @@ static bool handleCommand(const std::string& line) {
 
 int main(int argc, char** argv) {
     initTables();
+    initMagics();
+    initEvalTables();
     initSearch();
     ttResize(16);
     clearSearchData();
