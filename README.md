@@ -2,14 +2,12 @@
 
 A UCI chess engine written from scratch in C++.
 
-**Version 0.3.1** — a classical engine with iterative search and hand-crafted evaluation.
+**Version 0.3.2** — a classical engine with iterative search and hand-crafted evaluation. This release is an experimental engine update; its strength comparison against 0.3.1 was inconclusive.
 
-- Bitboards with magic move generation and legal-move verification through perft.
-- Classical evaluation: material, piece-square tables, mobility, king safety, pawn structure, passed pawns, rook files, outposts, and mop-up endgames. No NNUE network is included.
-- PVS alpha-beta search, iterative deepening, aspiration windows, a transposition table, null-move pruning, late-move reductions, futility/SEE pruning, quiescence search, and move-ordering heuristics.
-- Multi-threaded Lazy SMP search; configure the UCI `Threads` option to use more than one thread.
-- Improved handling of fixed `go movetime` searches, check evasions, FEN castling/pawn validation, and quiescence transpositions.
-- UCI compatible with interfaces such as Arena, Cute Chess, Lichess-bot, and DroidFish.
+- Bitboards with magic move generation, legal-move verification through perft, and a classical evaluation based on material, piece-square tables, mobility, king safety, pawn structure, passed pawns, rook files, outposts, and mop-up endgames. No NNUE network is included.
+- PVS alpha-beta search, iterative deepening, aspiration windows, a transposition table, null-move pruning, late-move reductions, futility/SEE pruning, quiescence search, move-ordering heuristics, and multi-threaded Lazy SMP.
+- Additional FEN validation, selected theoretical endgame-draw recognition, improved fifty-move/qsearch handling, and guarded transposition-table allocation.
+- UCI-compatible with interfaces such as Arena, Cute Chess, Lichess-bot, and DroidFish.
 
 ## Build
 
@@ -28,10 +26,10 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 
 ## UCI options
 
-| Option | Default | Meaning |
+| Option | Default | Maximum / Meaning |
 |---|---:|---|
-| Hash | 16 MB | Transposition-table size |
-| Threads | 1 | Number of search threads |
+| Hash | 16 MB | Up to 2048 MB |
+| Threads | 1 | Up to 64 search threads |
 | Move Overhead | 50 ms | Time reserved per move |
 | Clear Hash | — | Clears the transposition table |
 
@@ -43,11 +41,11 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 ./cat-zero bench
 ```
 
-The UCI smoke test also checks startup, a depth-limited search, stopping an infinite search, and checkmate reporting.
+The UCI smoke test checks startup, a depth-limited search, stopping an infinite search, and checkmate reporting.
 
 ## Strength-test note
 
-A paired SPRT comparison against 0.3.0 used fixed `go movetime` of 0.2 seconds per move, one thread, 16 MB Hash, and random UHO openings. With hypotheses 0 Elo versus +5 Elo and alpha/beta 0.05, the run reached its 200-game cap without crossing either decision boundary. The candidate scored 57.75% (73 wins, 85 draws, 42 losses from its perspective), with an approximate match estimate of +54 Elo (reported uncertainty ±34.55 Elo). This result is **inconclusive**, not a statistical acceptance of a strength gain.
+The candidate source that became 0.3.2 was compared against 0.3.1 in a paired SPRT run using 0.2 seconds per move, one thread, 16 MB Hash, and UHO openings. At the 200-game cap it scored 53.00% (65 wins, 82 draws, 53 losses), with an estimated +20.87 Elo (reported uncertainty ±35.73). The LLR was 0.28, between the decision boundaries −2.94 and +2.94. The result is **inconclusive** and does not establish that 0.3.2 is stronger.
 
 ## Roadmap
 

@@ -1,5 +1,5 @@
 // =============================================================================
-//  CAT ZERO - UCI chess engine written from scratch (v0.3.1)
+//  CAT ZERO - UCI chess engine written from scratch (v0.3.2)
 //
 //  - Bitboards, copy-make, fully legal move generation (verified with perft)
 //  - Negamax / PVS alpha-beta, iterative deepening, aspiration windows
@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
-#define ENGINE_VERSION "0.3.1"
+#define ENGINE_VERSION "0.3.2"
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -308,24 +308,34 @@ static bool setFen(Position& p, const std::string& fen) {
         } else {
             const char* q = std::strchr(pcs, ch);
             if (!q || r < 0 || f > 7) return false;
-            if ((q - pcs) % 6 == PAWN && (r == 0 || r == 7)) return false;  // pawns can't stand on the back ranks
             putPiece(p, (int)(q - pcs), r * 8 + f);
             f++;
         }
     }
     if (popcnt(p.bb[KING]) != 1 || popcnt(p.bb[6 + KING]) != 1) return false;
+    if ((p.bb[PAWN] | p.bb[6 + PAWN]) & 0xFF000000000000FFULL) return false;  // pawns cannot stand on rank 1 or 8
+    if (popcnt(p.bb[PAWN]) > 8 || popcnt(p.bb[6 + PAWN]) > 8) return false;
     p.side = (side == "b") ? BLACK : WHITE;
-    for (char ch : castling) {  // only keep rights that match the real king/rook placement
-        if (ch == 'K' && p.board[4] == KING && p.board[7] == ROOK) p.castle |= CR_WK;
-        if (ch == 'Q' && p.board[4] == KING && p.board[0] == ROOK) p.castle |= CR_WQ;
-        if (ch == 'k' && p.board[60] == 6 + KING && p.board[63] == 6 + ROOK) p.castle |= CR_BK;
-        if (ch == 'q' && p.board[60] == 6 + KING && p.board[56] == 6 + ROOK) p.castle |= CR_BQ;
+    for (char ch : castling) {
+        if (ch == 'K') p.castle |= CR_WK;
+        if (ch == 'Q') p.castle |= CR_WQ;
+        if (ch == 'k') p.castle |= CR_BK;
+        if (ch == 'q') p.castle |= CR_BQ;
     }
+    // castling rights are only kept when the king and the rook really stand on their home squares
+    if ((p.castle & CR_WK) && !(p.board[4] == KING && p.board[7] == ROOK)) p.castle &= ~CR_WK;
+    if ((p.castle & CR_WQ) && !(p.board[4] == KING && p.board[0] == ROOK)) p.castle &= ~CR_WQ;
+    if ((p.castle & CR_BK) && !(p.board[60] == 6 + KING && p.board[63] == 6 + ROOK)) p.castle &= ~CR_BK;
+    if ((p.castle & CR_BQ) && !(p.board[60] == 6 + KING && p.board[56] == 6 + ROOK)) p.castle &= ~CR_BQ;
     p.ep = -1;
     if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] >= '1' && ep[1] <= '8') {
         int sq = (ep[1] - '1') * 8 + (ep[0] - 'a');
         int pusher = p.side ^ 1;
-        if (pawnAtt[pusher][sq] & p.bb[p.side * 6 + PAWN]) p.ep = sq;
+        const bool rankOk = p.side == WHITE ? (sq >> 3) == 5 : (sq >> 3) == 2;
+        const int pushed = p.side == WHITE ? sq - 8 : sq + 8;  // square of the pawn that just made the double step
+        if (rankOk && p.board[sq] == NO_PIECE && p.board[pushed] == pusher * 6 + PAWN &&
+            (pawnAtt[pusher][sq] & p.bb[p.side * 6 + PAWN]))
+            p.ep = sq;
     }
     p.halfmove = hm;
     p.fullmove = fm;
@@ -536,6 +546,17 @@ static void genLegal(const Position& p, MoveList& out) {
     }
 }
 
+static bool hasLegalMove(const Position& p) {
+    MoveList ml;
+    genMoves(p, ml, false);
+    for (int i = 0; i < ml.count; i++) {
+        Position np = p;
+        makeMove(np, ml.moves[i]);
+        if (!kingExposed(np, p.side)) return true;
+    }
+    return false;
+}
+
 static Move parseMove(const Position& p, const std::string& str) {
     MoveList ml;
     genLegal(p, ml);
@@ -671,10 +692,34 @@ static const int ATK_WEIGHT[4] = {2, 2, 3, 5};
 static const int PASSED_MG[8] = {0, 4, 8, 16, 32, 64, 96, 0};
 static const int PASSED_EG[8] = {0, 8, 16, 32, 64, 120, 180, 0};
 
+// Endgames that are theoretical draws although one side has material: the defender has a bare king.
+// Every rule below was checked against an independent exhaustive retrograde analysis (see tests).
+static bool knownDraw(const Position& p) {
+    for (int a = 0; a < 2; a++) {  // a = attacking colour
+        const int d = a ^ 1;
+        if (p.occ[d] != p.bb[d * 6 + KING]) continue;
+        const U64 knights = p.bb[a * 6 + KNIGHT], bishops = p.bb[a * 6 + BISHOP], pawns = p.bb[a * 6 + PAWN];
+        if (p.bb[a * 6 + ROOK] | p.bb[a * 6 + QUEEN]) continue;
+        if (!pawns) {
+            if (!bishops && popcnt(knights) == 2) return true;  // K+N+N vs K
+            if (!knights && popcnt(bishops) == 2 && ((bishops & LIGHT_SQ) == 0 || (bishops & ~LIGHT_SQ) == 0))
+                return true;  // K+B+B vs K, both bishops on the same colour
+        } else if (!knights && popcnt(bishops) == 1 && popcnt(pawns) == 1) {
+            const int f = lsb(pawns) & 7;  // K+B+P vs K with a rook pawn and the wrong-coloured bishop
+            if (f != 0 && f != 7) continue;
+            const int corner = a == WHITE ? 56 + f : f;  // promotion square
+            const bool bishopLight = (bishops & LIGHT_SQ) != 0, cornerLight = ((LIGHT_SQ >> corner) & 1) != 0;
+            if (bishopLight != cornerLight && DIST[kingSq(p, d)][corner] <= 1) return true;
+        }
+    }
+    return false;
+}
+
 static int evaluate(const Position& p) {
     const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
     if (!heavy && popcnt(all) <= 3) return 0;  // K vs K, K+minor vs K
+    if (knownDraw(p)) return 0;
 
     int mg[2] = {0, 0}, eg[2] = {0, 0}, npm[2] = {0, 0};
     int phase = 0;
@@ -825,7 +870,7 @@ static int64_t softMs = 0, hardMs = 0;
 static uint64_t nodeLimit = 0;
 static bool quietMode = false;
 static bool timedSearch = false;
-static bool fixedTime = false;  // "go movetime": use all of the time
+static bool fixedTime = false;  // "go movetime": use the whole time, no early stop
 static int moveOverhead = 50;
 static int numThreads = 1;
 static std::atomic<bool> stopFlag(false);     // set by the UCI "stop" command
@@ -856,12 +901,43 @@ static std::vector<TTEntry> tt;
 static U64 ttMask = 0;
 static uint8_t ttAge = 0;
 
+// Memory the system says it can still give us, in MB (0 when unknown).
+static size_t availableMemoryMB() {
+#ifdef __linux__
+    if (FILE* f = std::fopen("/proc/meminfo", "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long kb;
+            if (std::sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
+                std::fclose(f);
+                return (size_t)(kb / 1024);
+            }
+        }
+        std::fclose(f);
+    }
+#endif
+    return 0;
+}
+
 static void ttResize(size_t mb) {
+    mb = std::max<size_t>(1, std::min<size_t>(mb, 2048));
+    const size_t avail = availableMemoryMB();
+    if (avail && mb > avail / 2) mb = std::max<size_t>(1, avail / 2);  // never ask for more than half of the free memory
     size_t n = mb * 1024 * 1024 / sizeof(TTEntry);
     size_t p = 2;
     while (p * 2 <= n) p *= 2;
-    tt.assign(p, TTEntry{0, 0});
-    ttMask = p - 1;
+    try {
+        std::vector<TTEntry> fresh(p, TTEntry{0, 0});
+        tt.swap(fresh);
+        ttMask = p - 1;
+    } catch (const std::bad_alloc&) {
+        std::printf("info string could not allocate %zu MB for the hash table, keeping the current one\n", mb);
+        std::fflush(stdout);
+        if (tt.empty()) {
+            tt.assign(1 << 16, TTEntry{0, 0});
+            ttMask = (1 << 16) - 1;
+        }
+    }
 }
 static void ttClear() { std::fill(tt.begin(), tt.end(), TTEntry{0, 0}); }
 static inline int scoreToTT(int s, int ply) { return s >= MATE_IN_MAX ? s + ply : (s <= -MATE_IN_MAX ? s - ply : s); }
@@ -1091,17 +1167,19 @@ struct Searcher {
         }
     }
 
-    int qsearch(Position& pos, int alpha, int beta, int ply) {
+    int qsearch(Position& pos, int alpha, int beta, int ply, bool entry = false) {
         pvLen[ply] = ply;
         if (abortSearch.load(std::memory_order_relaxed)) return 0;
         countNode();
-        if (pos.halfmove >= 100) return 0;
-        if (ply >= MAX_PLY - 1) return evaluate(pos);
-
         const bool inCheck = isInCheck(pos);
+        if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
+        if (ply >= MAX_PLY - 1) return evaluate(pos);
+        // stalemate cannot be seen by a captures-only search, so check it at the horizon when the side to move
+        // has nothing but a king and pawns (the only cases where it is realistic)
+        if (entry && !inCheck && !hasNonPawn(pos, pos.side) && !hasLegalMove(pos)) return 0;
         const bool pvNodeQ = (beta - alpha) > 1;
         TTData qt;
-        if (ttProbe(pos.key, qt) && !pvNodeQ) {
+        if (!pvNodeQ && ttProbe(pos.key, qt)) {
             const int ts = scoreFromTT(qt.score, ply);
             if (qt.flag == TT_EXACT || (qt.flag == TT_LOWER && ts >= beta) || (qt.flag == TT_UPPER && ts <= alpha)) return ts;
         }
@@ -1139,7 +1217,8 @@ struct Searcher {
             }
         }
         if (inCheck && legal == 0) return -MATE + ply;
-        ttStore(pos.key, 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
+        if (!abortSearch.load(std::memory_order_relaxed))
+            ttStore(pos.key, 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
         return best;
     }
 
@@ -1152,20 +1231,16 @@ struct Searcher {
         const bool inCheck = isInCheck(pos);
 
         if (!root) {
+            if (pos.halfmove >= 100)  // fifty-move rule, but a checkmate on that very move still wins
+                return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
             if (isRepetition(pos)) return 0;
-            if (pos.halfmove >= 100) {
-                if (!inCheck) return 0;
-                MoveList lg;
-                genLegal(pos, lg);
-                return lg.count ? 0 : -MATE + ply;
-            }
             if (ply >= MAX_PLY - 1) return inCheck ? 0 : evaluate(pos);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
             if (alpha >= beta) return alpha;
         }
         if (inCheck) depth++;  // check extension
-        if (depth <= 0) return qsearch(pos, alpha, beta, ply);
+        if (depth <= 0) return qsearch(pos, alpha, beta, ply, true);
         countNode();
 
         TTData tte;
@@ -1488,7 +1563,7 @@ static void setPosition(std::istringstream& is) {
             if (!m) break;
             makeMove(p, m);
             gameKeys.push_back(p.key);
-            if (p.halfmove == 0) gameKeys.assign(1, p.key);  // irreversible move: older positions can't repeat
+            if (p.halfmove == 0) gameKeys.assign(1, p.key);  // irreversible move: older positions can never repeat
         }
     }
     rootPos = p;
@@ -1595,7 +1670,7 @@ static bool handleCommand(const std::string& line) {
 
     if (cmd == "uci") {
         std::printf("id name %s %s\nid author CAT ZERO developers\n", ENGINE_NAME, ENGINE_VERSION);
-        std::printf("option name Hash type spin default 16 min 1 max 4096\n");
+        std::printf("option name Hash type spin default 16 min 1 max 2048\n");
         std::printf("option name Move Overhead type spin default 50 min 0 max 5000\n");
         std::printf("option name Threads type spin default 1 min 1 max 64\n");
         std::printf("option name Clear Hash type button\n");
@@ -1634,12 +1709,12 @@ static bool handleCommand(const std::string& line) {
         bool isPerft = false;
         int perftDepth = 0;
         while (is >> tok) {
-            if (tok == "wtime") is >> lim.wtime;
-            else if (tok == "btime") is >> lim.btime;
-            else if (tok == "winc") is >> lim.winc;
-            else if (tok == "binc") is >> lim.binc;
-            else if (tok == "movestogo") is >> lim.movestogo;
-            else if (tok == "movetime") is >> lim.movetime;
+            if (tok == "wtime") { is >> lim.wtime; lim.wtime = std::max<int64_t>(0, lim.wtime); }
+            else if (tok == "btime") { is >> lim.btime; lim.btime = std::max<int64_t>(0, lim.btime); }
+            else if (tok == "winc") { is >> lim.winc; lim.winc = std::max<int64_t>(0, lim.winc); }
+            else if (tok == "binc") { is >> lim.binc; lim.binc = std::max<int64_t>(0, lim.binc); }
+            else if (tok == "movestogo") { is >> lim.movestogo; lim.movestogo = std::max(0, lim.movestogo); }
+            else if (tok == "movetime") { is >> lim.movetime; if (lim.movetime <= 0) lim.movetime = 1; }
             else if (tok == "depth") is >> lim.depth;
             else if (tok == "nodes") is >> lim.nodes;
             else if (tok == "infinite") lim.infinite = true;
