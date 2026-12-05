@@ -1,5 +1,5 @@
 // =============================================================================
-//  CAT ZERO - UCI chess engine written from scratch (v0.1)
+//  CAT ZERO - UCI chess engine written from scratch (v0.3.1)
 //
 //  - Bitboards, copy-make, fully legal move generation (verified with perft)
 //  - Negamax / PVS alpha-beta, iterative deepening, aspiration windows
@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
-#define ENGINE_VERSION "0.3.0"
+#define ENGINE_VERSION "0.3.1"
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -308,17 +308,18 @@ static bool setFen(Position& p, const std::string& fen) {
         } else {
             const char* q = std::strchr(pcs, ch);
             if (!q || r < 0 || f > 7) return false;
+            if ((q - pcs) % 6 == PAWN && (r == 0 || r == 7)) return false;  // pawns can't stand on the back ranks
             putPiece(p, (int)(q - pcs), r * 8 + f);
             f++;
         }
     }
     if (popcnt(p.bb[KING]) != 1 || popcnt(p.bb[6 + KING]) != 1) return false;
     p.side = (side == "b") ? BLACK : WHITE;
-    for (char ch : castling) {
-        if (ch == 'K') p.castle |= CR_WK;
-        if (ch == 'Q') p.castle |= CR_WQ;
-        if (ch == 'k') p.castle |= CR_BK;
-        if (ch == 'q') p.castle |= CR_BQ;
+    for (char ch : castling) {  // only keep rights that match the real king/rook placement
+        if (ch == 'K' && p.board[4] == KING && p.board[7] == ROOK) p.castle |= CR_WK;
+        if (ch == 'Q' && p.board[4] == KING && p.board[0] == ROOK) p.castle |= CR_WQ;
+        if (ch == 'k' && p.board[60] == 6 + KING && p.board[63] == 6 + ROOK) p.castle |= CR_BK;
+        if (ch == 'q' && p.board[60] == 6 + KING && p.board[56] == 6 + ROOK) p.castle |= CR_BQ;
     }
     p.ep = -1;
     if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] >= '1' && ep[1] <= '8') {
@@ -824,6 +825,7 @@ static int64_t softMs = 0, hardMs = 0;
 static uint64_t nodeLimit = 0;
 static bool quietMode = false;
 static bool timedSearch = false;
+static bool fixedTime = false;  // "go movetime": use all of the time
 static int moveOverhead = 50;
 static int numThreads = 1;
 static std::atomic<bool> stopFlag(false);     // set by the UCI "stop" command
@@ -1097,6 +1099,13 @@ struct Searcher {
         if (ply >= MAX_PLY - 1) return evaluate(pos);
 
         const bool inCheck = isInCheck(pos);
+        const bool pvNodeQ = (beta - alpha) > 1;
+        TTData qt;
+        if (ttProbe(pos.key, qt) && !pvNodeQ) {
+            const int ts = scoreFromTT(qt.score, ply);
+            if (qt.flag == TT_EXACT || (qt.flag == TT_LOWER && ts >= beta) || (qt.flag == TT_UPPER && ts <= alpha)) return ts;
+        }
+        const int origAlphaQ = alpha;
         int best = -INF, standPat = 0;
         if (!inCheck) {
             standPat = best = evaluate(pos);
@@ -1130,6 +1139,7 @@ struct Searcher {
             }
         }
         if (inCheck && legal == 0) return -MATE + ply;
+        ttStore(pos.key, 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
         return best;
     }
 
@@ -1142,7 +1152,13 @@ struct Searcher {
         const bool inCheck = isInCheck(pos);
 
         if (!root) {
-            if (pos.halfmove >= 100 || isRepetition(pos)) return 0;
+            if (isRepetition(pos)) return 0;
+            if (pos.halfmove >= 100) {
+                if (!inCheck) return 0;
+                MoveList lg;
+                genLegal(pos, lg);
+                return lg.count ? 0 : -MATE + ply;
+            }
             if (ply >= MAX_PLY - 1) return inCheck ? 0 : evaluate(pos);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
@@ -1222,14 +1238,14 @@ struct Searcher {
             if (!root && bestScore > -MATE_IN_MAX && hasNonPawn(pos, us)) {
                 if (quiet) {
                     const int lmp = (3 + depth * depth) / (improving ? 1 : 2);
-                    if (depth <= 6 && legal > lmp) {
+                    if (!inCheck && depth <= 6 && legal > lmp) {
                         skipQuiets = true;
                         continue;
                     }
                     if (!pvNode && !inCheck && depth <= 6 && !givesCheck && staticEval + 100 + 80 * depth <= alpha)
                         continue;  // futility
-                    if (depth <= 6 && !givesCheck && !seeGE(pos, m, -30 * depth * depth)) continue;
-                } else if (isCap && depth <= 5 && !seeGE(pos, m, -90 * depth)) {
+                    if (!inCheck && depth <= 6 && !givesCheck && !seeGE(pos, m, -30 * depth * depth)) continue;
+                } else if (isCap && !inCheck && depth <= 5 && !seeGE(pos, m, -90 * depth)) {
                     continue;
                 }
             }
@@ -1353,7 +1369,7 @@ struct Searcher {
                                 pv.c_str());
                     std::fflush(stdout);
                 }
-                if (softMs > 0 && elapsedMs() >= softMs / 2) break;
+                if (softMs > 0 && !fixedTime && elapsedMs() >= softMs / 2) break;
                 if (timedSearch && std::abs(score) >= MATE_IN_MAX) break;
             }
         }
@@ -1393,9 +1409,11 @@ static Move runSearch(const Position& root, const Limits& lim) {
 
     // Time management
     softMs = hardMs = 0;
+    fixedTime = false;
     timedSearch = !lim.infinite && lim.depth == 0 && lim.nodes == 0;
     if (lim.movetime > 0) {
         softMs = hardMs = std::max<int64_t>(1, lim.movetime - moveOverhead);
+        fixedTime = true;
     } else if (timedSearch) {
         const int64_t myTime = root.side == WHITE ? lim.wtime : lim.btime;
         const int64_t myInc = root.side == WHITE ? lim.winc : lim.binc;
@@ -1467,9 +1485,10 @@ static void setPosition(std::istringstream& is) {
     if (tok == "moves") {
         while (is >> tok) {
             Move m = parseMove(p, tok);
-            if (!m || gameKeys.size() >= 4096) break;
+            if (!m) break;
             makeMove(p, m);
             gameKeys.push_back(p.key);
+            if (p.halfmove == 0) gameKeys.assign(1, p.key);  // irreversible move: older positions can't repeat
         }
     }
     rootPos = p;
