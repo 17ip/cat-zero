@@ -289,62 +289,97 @@ static U64 computeKey(const Position& p) {
 static inline bool attackedBy(const Position& p, int sq, int by, U64 occ);
 
 static bool setFen(Position& p, const std::string& fen) {
-    std::memset(&p, 0, sizeof(p));
-    for (int i = 0; i < 64; i++) p.board[i] = NO_PIECE;
+    // Parse transactionally: invalid input must never partially overwrite a live position.
+    Position next{};
+    for (int i = 0; i < 64; i++) next.board[i] = NO_PIECE;
+
     std::istringstream is(fen);
-    std::string placement, side, castling, ep;
-    if (!(is >> placement >> side >> castling)) return false;
-    if (!(is >> ep)) ep = "-";
+    std::string placement, side, castling, ep, hmText, fmText, extra;
+    if (!(is >> placement >> side >> castling >> ep)) return false;
+    if (side != "w" && side != "b") return false;
+
     int hm = 0, fm = 1;
-    is >> hm >> fm;
-    int r = 7, f = 0;
+    if (is >> hmText) {
+        if (!(is >> fmText)) return false;
+        auto parseCounter = [](const std::string& token, int& value) {
+            if (token.empty()) return false;
+            long long n = 0;
+            for (unsigned char ch : token) {
+                if (ch < '0' || ch > '9') return false;
+                int digit = ch - '0';
+                if (n > (2147483647LL - digit) / 10) return false;
+                n = n * 10 + digit;
+            }
+            value = (int)n;
+            return true;
+        };
+        if (!parseCounter(hmText, hm) || !parseCounter(fmText, fm) || fm < 1) return false;
+    }
+    if (is >> extra) return false;
+
+    int r = 7, f = 0, ranks = 1;
     const char* pcs = "PNBRQKpnbrqk";
     for (char ch : placement) {
         if (ch == '/') {
-            r--;
-            f = 0;
+            if (f != 8 || r == 0) return false;
+            --r; ++ranks; f = 0;
         } else if (ch >= '1' && ch <= '8') {
-            f += ch - '0';
+            int empty = ch - '0';
+            if (f + empty > 8) return false;
+            f += empty;
         } else {
             const char* q = std::strchr(pcs, ch);
-            if (!q || r < 0 || f > 7) return false;
-            putPiece(p, (int)(q - pcs), r * 8 + f);
-            f++;
+            if (!q || f >= 8) return false;
+            putPiece(next, (int)(q - pcs), r * 8 + f);
+            ++f;
         }
     }
-    if (popcnt(p.bb[KING]) != 1 || popcnt(p.bb[6 + KING]) != 1) return false;
-    if ((p.bb[PAWN] | p.bb[6 + PAWN]) & 0xFF000000000000FFULL) return false;  // pawns cannot stand on rank 1 or 8
-    if (popcnt(p.bb[PAWN]) > 8 || popcnt(p.bb[6 + PAWN]) > 8) return false;
-    p.side = (side == "b") ? BLACK : WHITE;
-    for (char ch : castling) {
-        if (ch == 'K') p.castle |= CR_WK;
-        if (ch == 'Q') p.castle |= CR_WQ;
-        if (ch == 'k') p.castle |= CR_BK;
-        if (ch == 'q') p.castle |= CR_BQ;
+    if (ranks != 8 || r != 0 || f != 8) return false;
+    if (popcnt(next.bb[KING]) != 1 || popcnt(next.bb[6 + KING]) != 1) return false;
+    if ((next.bb[PAWN] | next.bb[6 + PAWN]) & 0xFF000000000000FFULL) return false;
+    if (popcnt(next.bb[PAWN]) > 8 || popcnt(next.bb[6 + PAWN]) > 8) return false;
+
+    next.side = side == "b" ? BLACK : WHITE;
+    bool seen[4] = {false, false, false, false};
+    if (castling != "-") {
+        for (char ch : castling) {
+            int index = -1, flag = 0;
+            switch (ch) {
+                case 'K': index = 0; flag = CR_WK; break;
+                case 'Q': index = 1; flag = CR_WQ; break;
+                case 'k': index = 2; flag = CR_BK; break;
+                case 'q': index = 3; flag = CR_BQ; break;
+                default: return false;
+            }
+            if (seen[index]) return false;
+            seen[index] = true;
+            next.castle |= flag;
+        }
     }
-    // castling rights are only kept when the king and the rook really stand on their home squares
-    if ((p.castle & CR_WK) && !(p.board[4] == KING && p.board[7] == ROOK)) p.castle &= ~CR_WK;
-    if ((p.castle & CR_WQ) && !(p.board[4] == KING && p.board[0] == ROOK)) p.castle &= ~CR_WQ;
-    if ((p.castle & CR_BK) && !(p.board[60] == 6 + KING && p.board[63] == 6 + ROOK)) p.castle &= ~CR_BK;
-    if ((p.castle & CR_BQ) && !(p.board[60] == 6 + KING && p.board[56] == 6 + ROOK)) p.castle &= ~CR_BQ;
-    p.ep = -1;
-    if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] >= '1' && ep[1] <= '8') {
+
+    if ((next.castle & CR_WK) && !(next.board[4] == KING && next.board[7] == ROOK)) next.castle &= ~CR_WK;
+    if ((next.castle & CR_WQ) && !(next.board[4] == KING && next.board[0] == ROOK)) next.castle &= ~CR_WQ;
+    if ((next.castle & CR_BK) && !(next.board[60] == 6 + KING && next.board[63] == 6 + ROOK)) next.castle &= ~CR_BK;
+    if ((next.castle & CR_BQ) && !(next.board[60] == 6 + KING && next.board[56] == 6 + ROOK)) next.castle &= ~CR_BQ;
+
+    next.ep = -1;
+    if (ep != "-") {
+        if (ep.size() != 2 || ep[0] < 'a' || ep[0] > 'h' || ep[1] < '1' || ep[1] > '8') return false;
         int sq = (ep[1] - '1') * 8 + (ep[0] - 'a');
-        int pusher = p.side ^ 1;
-        const bool rankOk = p.side == WHITE ? (sq >> 3) == 5 : (sq >> 3) == 2;
-        const int pushed = p.side == WHITE ? sq - 8 : sq + 8;  // square of the pawn that just made the double step
-        if (rankOk && p.board[sq] == NO_PIECE && p.board[pushed] == pusher * 6 + PAWN &&
-            (pawnAtt[pusher][sq] & p.bb[p.side * 6 + PAWN]))
-            p.ep = sq;
+        int pusher = next.side ^ 1;
+        bool rankOk = next.side == WHITE ? (sq >> 3) == 5 : (sq >> 3) == 2;
+        int pushed = next.side == WHITE ? sq - 8 : sq + 8;
+        if (!rankOk || next.board[sq] != NO_PIECE || next.board[pushed] != pusher * 6 + PAWN) return false;
+        if (pawnAtt[pusher][sq] & next.bb[next.side * 6 + PAWN]) next.ep = sq;
     }
-    p.halfmove = hm;
-    p.fullmove = fm;
-    p.key = computeKey(p);
-    // the side that just moved must not have left its own king in check (illegal position)
-    if (attackedBy(p, kingSq(p, p.side ^ 1), p.side, occAll(p))) return false;
+
+    next.halfmove = hm;
+    next.fullmove = fm;
+    next.key = computeKey(next);
+    if (attackedBy(next, kingSq(next, next.side ^ 1), next.side, occAll(next))) return false;
+    p = next;
     return true;
 }
-
 static std::string getFen(const Position& p) {
     std::string s;
     for (int r = 7; r >= 0; r--) {
@@ -595,8 +630,46 @@ static const PerftCase PERFT_CASES[] = {
     {"r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4, 3894594ULL},
 };
 
-static bool perftSuite() {
+static bool fenParserSuite() {
+    struct Case { const char* name; const char* fen; bool valid; };
+    static const Case cases[] = {
+        {"start position", START_FEN, true},
+        {"four-field FEN", "4k3/8/8/8/8/8/8/4K3 w - -", true},
+        {"capturable en-passant", "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", true},
+        {"uncapturable en-passant target", "4k3/8/8/3p4/8/8/8/4K3 w - d6 0 2", true},
+        {"short rank", "7/8/8/8/8/8/8/4K2k w - - 0 1", false},
+        {"overfull rank", "88/8/8/8/8/8/8/4K2k w - - 0 1", false},
+        {"invalid placement character", "4k3/8/8/8/8/8/8/4K2x w - - 0 1", false},
+        {"seven ranks", "8/8/8/8/8/8/4K2k w - - 0 1", false},
+        {"invalid active color", "4k3/8/8/8/8/8/8/4K3 x - - 0 1", false},
+        {"unknown castling flag", "4k3/8/8/8/8/8/8/4K3 w Kx - 0 1", false},
+        {"duplicate castling flag", "4k3/8/8/8/8/8/8/4K3 w KK - 0 1", false},
+        {"bad en-passant square", "4k3/8/8/8/8/8/8/4K3 w - z9 0 1", false},
+        {"missing double-stepped pawn", "4k3/8/8/8/8/8/8/4K3 w - d6 0 2", false},
+        {"negative halfmove clock", "4k3/8/8/8/8/8/8/4K3 w - - -1 1", false},
+        {"zero fullmove number", "4k3/8/8/8/8/8/8/4K3 w - - 0 0", false},
+        {"extra FEN token", "4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra", false},
+        {"missing king", "8/8/8/8/8/8/8/8 w - - 0 1", false}
+    };
     bool ok = true;
+    for (const Case& c : cases) {
+        Position test{};
+        bool accepted = setFen(test, c.fen);
+        bool good = accepted == c.valid;
+        ok &= good;
+        std::printf("%s FEN: %s\\n", good ? "OK  " : "FAIL", c.name);
+    }
+    Position preserved{};
+    setFen(preserved, START_FEN);
+    std::string before = getFen(preserved);
+    bool unchanged = !setFen(preserved, cases[9].fen) && getFen(preserved) == before;
+    ok &= unchanged;
+    std::printf("%s rejected FEN preserves position\\n", unchanged ? "OK  " : "FAIL");
+    return ok;
+}
+
+static bool perftSuite() {
+    bool ok = fenParserSuite();
     {   // magic lookups must agree with the slow ray method
         U64 x = 88172645463325252ULL;
         bool magicOk = true;
