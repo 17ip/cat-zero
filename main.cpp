@@ -698,7 +698,7 @@ static bool perftSuite() {
         const int expectedMask = (1 << KNIGHT) | (1 << BISHOP) | (1 << ROOK) | (1 << QUEEN);
         const bool good = parsed && promotionCount == 4 && promotionMask == expectedMask;
         ok &= good;
-        std::printf("%s all four promotions in quiescence move generation\\n", good ? "OK  " : "FAIL");
+        std::printf("%s all four promotions in quiescence move generation\n", good ? "OK  " : "FAIL");
     }
     {
         Position nullPos;
@@ -707,7 +707,7 @@ static bool perftSuite() {
         if (parsed) makeNull(nullPos);
         const bool good = parsed && nullPos.halfmove == before;
         ok &= good;
-        std::printf("%s null move preserves fifty-move clock\\n", good ? "OK  " : "FAIL");
+        std::printf("%s null move preserves fifty-move clock\n", good ? "OK  " : "FAIL");
     }
     for (const PerftCase& c : PERFT_CASES) {
         Position p;
@@ -1590,14 +1590,14 @@ static bool searchSuite() {
     const int staleScore = parsed ? q.qsearch(stalemate, -INF, INF, 0) : 12345;
     const bool stalemateGood = parsed && staleScore == 0;
     ok &= stalemateGood;
-    std::printf("%s queen-on-board stalemate at qsearch horizon (score %d)\\n",
+    std::printf("%s queen-on-board stalemate at qsearch horizon (score %d)\n",
                 stalemateGood ? "OK  " : "FAIL", staleScore);
 
     const int staticScore = parsed ? evaluate(stalemate) : 0;
     const int cutoffScore = parsed ? q.qsearch(stalemate, -INF, staticScore - 1, 0) : 12345;
     const bool cutoffGood = parsed && cutoffScore == 0;
     ok &= cutoffGood;
-    std::printf("%s stalemate detected before stand-pat beta cutoff\\n", cutoffGood ? "OK  " : "FAIL");
+    std::printf("%s stalemate detected before stand-pat beta cutoff\n", cutoffGood ? "OK  " : "FAIL");
 
     Position start;
     const bool startParsed = setFen(start, START_FEN);
@@ -1609,7 +1609,7 @@ static bool searchSuite() {
     const int quietScore = startParsed ? quiet.qsearch(start, -INF, INF, 0) : 12345;
     const bool quietGood = startParsed && quietScore == evaluate(start);
     ok &= quietGood;
-    std::printf("%s non-stalemate quiet position keeps stand-pat score\\n", quietGood ? "OK  " : "FAIL");
+    std::printf("%s non-stalemate quiet position keeps stand-pat score\n", quietGood ? "OK  " : "FAIL");
 
     Searcher repetition;
     repetition.clear();
@@ -1624,10 +1624,10 @@ static bool searchSuite() {
     repetitionPos.halfmove = 99;
     const bool repetitionGood = !repetition.isRepetition(repetitionPos, 4);
     ok &= repetitionGood;
-    std::printf("%s repetition history stops at a null move\\n", repetitionGood ? "OK  " : "FAIL");
+    std::printf("%s repetition history stops at a null move\n", repetitionGood ? "OK  " : "FAIL");
 
     ttClear();
-    std::printf(ok ? "search suite: ALL PASSED\\n" : "search suite: FAILED\\n");
+    std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
     return ok;
 }
 
