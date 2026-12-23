@@ -14,7 +14,7 @@ CASES = [
         "name": "find mate in one",
         "fen": "7k/5K2/6Q1/8/8/8/8/8 w - - 0 1",
         "depth": 4,
-        "bestmoves": {"g6g7", "g6g8"},
+        "bestmoves": {"g6g7", "g6g8", "g6h5", "g6h6"},
         "score": re.compile(r"\bscore mate 1\b"),
     },
     {
