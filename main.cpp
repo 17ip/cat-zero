@@ -1588,7 +1588,7 @@ struct Searcher {
 static bool searchSuite() {
     bool ok = true;
     Position stalemate;
-    const bool parsed = setFen(stalemate, "7k/8/6Q1/8/7n/8/8/K6R b - - 0 1");
+    const bool parsed = setFen(stalemate, "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1");
     Searcher q;
     q.clear();
     q.pieceStack[0] = NO_PIECE;
@@ -1636,6 +1636,19 @@ static bool searchSuite() {
     const bool repetitionGood = !repetition.isRepetition(repetitionPos, 4);
     ok &= repetitionGood;
     std::printf("%s repetition history stops at a null move\n", repetitionGood ? "OK  " : "FAIL");
+
+    Position clockA = stalemate, clockB = stalemate;
+    clockA.halfmove = 0;
+    clockB.halfmove = 99;
+    const bool rule50KeyGood = transpositionKey(clockA) != transpositionKey(clockB);
+    ok &= rule50KeyGood;
+    std::printf("%s TT key distinguishes fifty-move clock\n", rule50KeyGood ? "OK  " : "FAIL");
+
+    Position loneMinor;
+    const bool minorParsed = setFen(loneMinor, "7k/8/8/8/8/8/8/KB6 w - - 0 1");
+    const bool nullGuardGood = minorParsed && nonPawnMaterial(loneMinor, WHITE) < MAT[ROOK];
+    ok &= nullGuardGood;
+    std::printf("%s null-move material guard rejects lone minor\n", nullGuardGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
