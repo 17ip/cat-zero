@@ -18,6 +18,12 @@ jobs:
       - name: Move generator test (perft)
         run: ./cat-zero perftsuite
 
+      - name: Search correctness tests
+        run: ./cat-zero searchsuite
+
+      - name: Evaluation symmetry test
+        run: ./cat-zero evalsym
+
       - name: UCI regression tests
         run: python3 tests/uci_regression.py ./cat-zero
 
