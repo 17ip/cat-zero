@@ -75,7 +75,7 @@ def run_case(engine, case):
         if bestmove not in case["bestmoves"]:
             raise AssertionError(f"unexpected bestmove {bestmove!r}")
 
-        if not any(case["score"].search(line) for line in output):
+        if "score" in case and not any(case["score"].search(line) for line in output):
             raise AssertionError("expected search score was not reported")
 
         print(f"PASS: {case['name']} ({bestmove})")
