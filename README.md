@@ -40,9 +40,10 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 ./cat-zero searchsuite
 ./cat-zero evalsym
 ./cat-zero bench
+python3 tests/uci_regression.py ./cat-zero
 ```
 
-The UCI smoke test checks startup, a depth-limited search, stopping an infinite search, and checkmate reporting.
+The UCI regression test checks startup, a depth-limited best move, mate-in-one search, and checkmate/stalemate responses.
 
 ## Strength-test note
 
