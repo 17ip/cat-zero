@@ -72,7 +72,7 @@ struct MoveList {
 //  Precomputed tables
 // ----------------------------------------------------------------------------
 static U64 knightAtt[64], kingAtt[64], pawnAtt[2][64], rayTab[8][64];
-static U64 zPiece[12][64], zCastle[16], zEp[8], zSide;
+static U64 zPiece[12][64], zCastle[16], zEp[8], zRule50[101], zSide;
 static int castleMask[64];
 
 static U64 rngState = 0x9E3779B97F4A7C15ULL;
@@ -120,6 +120,7 @@ static void initTables() {
         for (int s = 0; s < 64; s++) zPiece[p][s] = rnd();
     for (int i = 0; i < 16; i++) zCastle[i] = rnd();
     for (int i = 0; i < 8; i++) zEp[i] = rnd();
+    for (int i = 0; i <= 100; i++) zRule50[i] = rnd();
     zSide = rnd();
     for (int s = 0; s < 64; s++) castleMask[s] = 15;
     castleMask[0] &= ~CR_WQ;
@@ -249,6 +250,8 @@ struct Position {
 };
 
 static inline U64 occAll(const Position& p) { return p.occ[0] | p.occ[1]; }
+// The fifty-move clock changes search outcomes, so TT entries must distinguish it.
+static inline U64 transpositionKey(const Position& p) { return p.key ^ zRule50[std::min(p.halfmove, 100)]; }
 static inline int kingSq(const Position& p, int c) { return lsb(p.bb[c * 6 + KING]); }
 
 static inline void putPiece(Position& p, int pc, int sq) {
@@ -1153,6 +1156,13 @@ static inline bool hasNonPawn(const Position& p, int c) {
     return (p.occ[c] & ~(p.bb[c * 6 + PAWN] | p.bb[c * 6 + KING])) != 0;
 }
 
+static inline int nonPawnMaterial(const Position& p, int c) {
+    return popcnt(p.bb[c * 6 + KNIGHT]) * MAT[KNIGHT] +
+           popcnt(p.bb[c * 6 + BISHOP]) * MAT[BISHOP] +
+           popcnt(p.bb[c * 6 + ROOK]) * MAT[ROOK] +
+           popcnt(p.bb[c * 6 + QUEEN]) * MAT[QUEEN];
+}
+
 static inline void pickMove(MoveList& ml, int i) {
     int best = i;
     for (int j = i + 1; j < ml.count; j++)
@@ -1216,10 +1226,11 @@ struct Searcher {
 
     inline void countNode() {
         nodes++;
-        if ((nodes & 1023) == 0) {
+        // Publish every node when a node limit is active; otherwise batch updates
+        // to keep Lazy-SMP accounting cheap.
+        if (nodeLimit || (nodes & 1023) == 0)
             sharedNodes.store(nodes, std::memory_order_relaxed);
-            if (id == 0) checkLimits();
-        }
+        if (id == 0 && (nodeLimit || (nodes & 1023) == 0)) checkLimits();
     }
 
     bool isRepetition(const Position& p, int ply) const {
@@ -1290,7 +1301,7 @@ struct Searcher {
 
         const bool pvNodeQ = (beta - alpha) > 1;
         TTData qt;
-        if (!pvNodeQ && ttProbe(pos.key, qt)) {
+        if (!pvNodeQ && ttProbe(transpositionKey(pos), qt)) {
             const int ts = scoreFromTT(qt.score, ply);
             if (qt.flag == TT_EXACT || (qt.flag == TT_LOWER && ts >= beta) || (qt.flag == TT_UPPER && ts <= alpha)) {
                 // A TT hit must not hide a stalemate at the quiescence horizon.
@@ -1340,7 +1351,7 @@ struct Searcher {
         if (!inCheck && legal == 0 && !hasLegalMove(pos)) return 0;
 
         if (!abortSearch.load(std::memory_order_relaxed))
-            ttStore(pos.key, 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
+            ttStore(transpositionKey(pos), 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
         return best;
     }
 
@@ -1366,7 +1377,7 @@ struct Searcher {
         countNode();
 
         TTData tte;
-        const bool ttHit = ttProbe(pos.key, tte);
+        const bool ttHit = ttProbe(transpositionKey(pos), tte);
         const Move ttMove = ttHit ? tte.move : 0;
         if (ttHit && !pvNode && tte.depth >= depth) {
             const int ts = scoreFromTT(tte.score, ply);
@@ -1383,7 +1394,7 @@ struct Searcher {
             // reverse futility pruning
             if (depth <= 7 && staticEval - (75 * depth - (improving ? 50 : 0)) >= beta) return staticEval;
             // null-move pruning
-            if (allowNull && depth >= 3 && staticEval >= beta && hasNonPawn(pos, us)) {
+            if (allowNull && depth >= 3 && staticEval >= beta && nonPawnMaterial(pos, us) >= MAT[ROOK]) {
                 const int R = 3 + depth / 4 + std::min((staticEval - beta) / 200, 2);
                 Position np = pos;
                 makeNull(np);
@@ -1509,7 +1520,7 @@ struct Searcher {
 
         if (legal == 0) return inCheck ? -MATE + ply : 0;
         const int flag = bestScore >= beta ? TT_LOWER : (bestScore > origAlpha ? TT_EXACT : TT_UPPER);
-        ttStore(pos.key, bestMove, scoreToTT(bestScore, ply), std::min(depth, 127), flag);
+        ttStore(transpositionKey(pos), bestMove, scoreToTT(bestScore, ply), std::min(depth, 127), flag);
         return bestScore;
     }
 
@@ -1566,7 +1577,7 @@ struct Searcher {
                                 pv.c_str());
                     std::fflush(stdout);
                 }
-                if (softMs > 0 && !fixedTime && elapsedMs() >= softMs / 2) break;
+                if (softMs > 0 && !fixedTime && elapsedMs() >= softMs) break;
                 if (timedSearch && std::abs(score) >= MATE_IN_MAX) break;
             }
         }
