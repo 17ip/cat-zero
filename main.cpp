@@ -1577,7 +1577,7 @@ struct Searcher {
 static bool searchSuite() {
     bool ok = true;
     Position stalemate;
-    const bool parsed = setFen(stalemate, "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1");
+    const bool parsed = setFen(stalemate, "7k/8/6Q1/8/7n/8/8/K6R b - - 0 1");
     Searcher q;
     q.clear();
     q.pieceStack[0] = NO_PIECE;
@@ -1610,6 +1610,21 @@ static bool searchSuite() {
     const bool quietGood = startParsed && quietScore == evaluate(start);
     ok &= quietGood;
     std::printf("%s non-stalemate quiet position keeps stand-pat score\\n", quietGood ? "OK  " : "FAIL");
+
+    Searcher repetition;
+    repetition.clear();
+    repetition.keyCount = 5;
+    repetition.keyStack[0] = stalemate.key;
+    repetition.keyStack[4] = stalemate.key;
+    repetition.pieceStack[1] = KNIGHT;
+    repetition.pieceStack[2] = NO_PIECE; // synthetic null move
+    repetition.pieceStack[3] = KNIGHT;
+    repetition.pieceStack[4] = KNIGHT;
+    Position repetitionPos = stalemate;
+    repetitionPos.halfmove = 99;
+    const bool repetitionGood = !repetition.isRepetition(repetitionPos, 4);
+    ok &= repetitionGood;
+    std::printf("%s repetition history stops at a null move\\n", repetitionGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\\n" : "search suite: FAILED\\n");
