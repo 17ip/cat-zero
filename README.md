@@ -37,6 +37,7 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 
 ```sh
 ./cat-zero perftsuite
+./cat-zero searchsuite
 ./cat-zero evalsym
 ./cat-zero bench
 ```
