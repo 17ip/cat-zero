@@ -1,5 +1,5 @@
 // =============================================================================
-//  CAT ZERO - UCI chess engine written from scratch (v0.3.2)
+//  CAT ZERO - UCI chess engine written from scratch (v0.3.3)
 //
 //  - Bitboards, copy-make, fully legal move generation (verified with perft)
 //  - Negamax / PVS alpha-beta, iterative deepening, aspiration windows
@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
-#define ENGINE_VERSION "0.3.2"
+#define ENGINE_VERSION "0.3.3"
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -1605,6 +1605,7 @@ static bool searchSuite() {
                 stalemateGood ? "OK  " : "FAIL", staleScore);
 
     const int staticScore = parsed ? evaluate(stalemate) : 0;
+    ttClear();  // Force the stand-pat beta-cutoff path, not the TT-hit path.
     const int cutoffScore = parsed ? q.qsearch(stalemate, -INF, staticScore - 1, 0) : 12345;
     const bool cutoffGood = parsed && cutoffScore == 0;
     ok &= cutoffGood;
