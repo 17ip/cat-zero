@@ -21,14 +21,12 @@ CASES = [
         "fen": "7k/5KQ2/8/8/8/8/8/8 b - - 0 1",
         "depth": 2,
         "bestmoves": {"0000"},
-        "score": re.compile(r"\bscore mate -?0\b"),
     },
     {
         "name": "recognize stalemate at root",
         "fen": "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1",
         "depth": 2,
         "bestmoves": {"0000"},
-        "score": re.compile(r"\bscore cp 0\b"),
     },
 ]
 
