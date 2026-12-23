@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small UCI regression tests for CAT ZERO. Uses only the Python standard library."""
 
+import os
 import re
 import selectors
 import subprocess
@@ -37,52 +38,61 @@ def run_case(engine, case):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        bufsize=0,
     )
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
     output = []
+    pending = b""
     bestmove = None
     deadline = time.monotonic() + 20.0
 
     try:
-        proc.stdin.write(
+        commands = (
             "uci\nisready\n"
             f"position fen {case['fen']}\n"
             f"go depth {case['depth']}\n"
-        )
-        proc.stdin.flush()
+        ).encode("ascii")
+        proc.stdin.write(commands)
 
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and bestmove is None:
             ready = selector.select(max(0.0, deadline - time.monotonic()))
             if not ready:
-                raise RuntimeError("timed out waiting for bestmove")
-            line = proc.stdout.readline()
-            if not line:
+                tail = "\n".join(output[-12:])
+                raise RuntimeError(f"timed out waiting for bestmove. Last engine output:\n{tail}")
+
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
                 raise RuntimeError("engine exited before returning bestmove")
-            line = line.strip()
-            output.append(line)
-            if line.startswith("bestmove "):
-                parts = line.split()
-                bestmove = parts[1] if len(parts) > 1 else None
-                break
+            pending += chunk
+
+            while b"\n" in pending:
+                raw, pending = pending.split(b"\n", 1)
+                line = raw.decode("utf-8", errors="replace").strip()
+                output.append(line)
+                if line.startswith("bestmove "):
+                    parts = line.split()
+                    bestmove = parts[1] if len(parts) > 1 else None
+                    break
 
         if bestmove is None:
             raise RuntimeError("bestmove was not returned")
         if bestmove not in case["bestmoves"]:
-            raise AssertionError(f"unexpected bestmove {bestmove!r}")
+            raise AssertionError(
+                f"unexpected bestmove {bestmove!r}. Output: {' | '.join(output[-12:])}"
+            )
 
         if "score" in case and not any(case["score"].search(line) for line in output):
-            raise AssertionError("expected search score was not reported")
+            raise AssertionError(
+                f"expected search score was not reported. Output: {' | '.join(output[-12:])}"
+            )
 
         print(f"PASS: {case['name']} ({bestmove})")
     finally:
         selector.close()
         if proc.poll() is None:
             try:
-                proc.stdin.write("quit\n")
-                proc.stdin.flush()
+                proc.stdin.write(b"quit\n")
                 proc.wait(timeout=3)
             except Exception:
                 proc.kill()
