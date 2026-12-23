@@ -19,7 +19,7 @@ CASES = [
     },
     {
         "name": "recognize checkmate at root",
-        "fen": "7k/5KQ2/8/8/8/8/8/8 b - - 0 1",
+        "fen": "7k/5KQ1/8/8/8/8/8/8 b - - 0 1",
         "depth": 2,
         "bestmoves": {"0000"},
     },
