@@ -445,7 +445,7 @@ static inline bool attackedBy(const Position& p, int sq, int by, U64 occ) {
 }
 static inline bool isInCheck(const Position& p) { return attackedBy(p, kingSq(p, p.side), p.side ^ 1, occAll(p)); }
 
-// Pseudo-legal move generation. capsOnly: captures + queen promotions (for quiescence).
+// Pseudo-legal move generation. capsOnly: captures + all promotions (for quiescence).
 static void genMoves(const Position& p, MoveList& ml, bool capsOnly) {
     const int us = p.side, them = us ^ 1;
     const U64 all = occAll(p);
@@ -455,7 +455,7 @@ static void genMoves(const Position& p, MoveList& ml, bool capsOnly) {
     const int up = us == WHITE ? 8 : -8;
     const int promoRank = us == WHITE ? 6 : 1;
     const int startRank = us == WHITE ? 1 : 6;
-    const int lowPromo = capsOnly ? QUEEN : KNIGHT;
+    const int lowPromo = KNIGHT;
     while (pawns) {
         int from = popLsb(pawns);
         int r = from >> 3;
@@ -568,7 +568,7 @@ static void makeNull(Position& p) {
     }
     p.side ^= 1;
     p.key ^= zSide;
-    p.halfmove++;
+    // Null moves are search artifacts, not real moves: do not advance the fifty-move clock.
 }
 
 static void genLegal(const Position& p, MoveList& out) {
@@ -681,6 +681,33 @@ static bool perftSuite() {
         }
         std::printf(magicOk ? "OK   magic bitboards match the ray method\n" : "FAIL magic bitboards\n");
         ok &= magicOk;
+    }
+    {
+        Position promotionPos;
+        const bool parsed = setFen(promotionPos, "7k/P7/8/8/8/8/8/7K w - - 0 1");
+        MoveList tacticalMoves;
+        if (parsed) genMoves(promotionPos, tacticalMoves, true);
+        int promotionMask = 0, promotionCount = 0;
+        for (int i = 0; i < tacticalMoves.count; i++) {
+            const int promo = mPromo(tacticalMoves.moves[i]);
+            if (promo) {
+                promotionMask |= 1 << promo;
+                promotionCount++;
+            }
+        }
+        const int expectedMask = (1 << KNIGHT) | (1 << BISHOP) | (1 << ROOK) | (1 << QUEEN);
+        const bool good = parsed && promotionCount == 4 && promotionMask == expectedMask;
+        ok &= good;
+        std::printf("%s all four promotions in quiescence move generation\\n", good ? "OK  " : "FAIL");
+    }
+    {
+        Position nullPos;
+        const bool parsed = setFen(nullPos, "7k/8/8/8/8/8/8/K7 w - - 99 1");
+        const int before = parsed ? nullPos.halfmove : -1;
+        if (parsed) makeNull(nullPos);
+        const bool good = parsed && nullPos.halfmove == before;
+        ok &= good;
+        std::printf("%s null move preserves fifty-move clock\\n", good ? "OK  " : "FAIL");
     }
     for (const PerftCase& c : PERFT_CASES) {
         Position p;
@@ -1195,9 +1222,19 @@ struct Searcher {
         }
     }
 
-    bool isRepetition(const Position& p) const {
+    bool isRepetition(const Position& p, int ply) const {
         const int n = keyCount;
-        const int limit = std::min(p.halfmove, n - 1);
+        int limit = std::min(p.halfmove, n - 1);
+
+        // A null move creates a synthetic position. Do not use history from
+        // before the most recent null move in this search subtree.
+        for (int j = ply; j >= 1; --j) {
+            if (pieceStack[j] == NO_PIECE) {
+                limit = std::min(limit, ply - j - 1);
+                break;
+            }
+        }
+
         for (int i = 4; i <= limit; i += 2)
             if (keyStack[n - 1 - i] == p.key) return true;
         return false;
@@ -1240,29 +1277,36 @@ struct Searcher {
         }
     }
 
-    int qsearch(Position& pos, int alpha, int beta, int ply, bool entry = false) {
+    int qsearch(Position& pos, int alpha, int beta, int ply) {
         pvLen[ply] = ply;
         if (abortSearch.load(std::memory_order_relaxed)) return 0;
         countNode();
         const bool inCheck = isInCheck(pos);
         if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
-        if (ply >= MAX_PLY - 1) return evaluate(pos);
-        // stalemate cannot be seen by a captures-only search, so check it at the horizon when the side to move
-        // has nothing but a king and pawns (the only cases where it is realistic)
-        if (entry && !inCheck && !hasNonPawn(pos, pos.side) && !hasLegalMove(pos)) return 0;
+        if (ply >= MAX_PLY - 1) {
+            if (!hasLegalMove(pos)) return inCheck ? -MATE + ply : 0;
+            return evaluate(pos);
+        }
+
         const bool pvNodeQ = (beta - alpha) > 1;
         TTData qt;
         if (!pvNodeQ && ttProbe(pos.key, qt)) {
             const int ts = scoreFromTT(qt.score, ply);
-            if (qt.flag == TT_EXACT || (qt.flag == TT_LOWER && ts >= beta) || (qt.flag == TT_UPPER && ts <= alpha)) return ts;
+            if (qt.flag == TT_EXACT || (qt.flag == TT_LOWER && ts >= beta) || (qt.flag == TT_UPPER && ts <= alpha)) {
+                // A TT hit must not hide a stalemate at the quiescence horizon.
+                if (!inCheck && !hasLegalMove(pos)) return 0;
+                return ts;
+            }
         }
+
         const int origAlphaQ = alpha;
         int best = -INF, standPat = 0;
         if (!inCheck) {
             standPat = best = evaluate(pos);
-            if (best >= beta) return best;
+            if (best >= beta) return hasLegalMove(pos) ? best : 0;
             if (best > alpha) alpha = best;
         }
+
         MoveList ml;
         genMoves(pos, ml, !inCheck);
         scoreMoves(pos, ml, 0, ply, true);
@@ -1289,7 +1333,12 @@ struct Searcher {
                 }
             }
         }
+
         if (inCheck && legal == 0) return -MATE + ply;
+        // Captures-only generation can return no moves in ordinary positions.
+        // Only declare stalemate after confirming that no legal quiet move exists.
+        if (!inCheck && legal == 0 && !hasLegalMove(pos)) return 0;
+
         if (!abortSearch.load(std::memory_order_relaxed))
             ttStore(pos.key, 0, scoreToTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlphaQ ? TT_EXACT : TT_UPPER));
         return best;
@@ -1306,14 +1355,14 @@ struct Searcher {
         if (!root) {
             if (pos.halfmove >= 100)  // fifty-move rule, but a checkmate on that very move still wins
                 return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
-            if (isRepetition(pos)) return 0;
+            if (isRepetition(pos, ply)) return 0;
             if (ply >= MAX_PLY - 1) return inCheck ? 0 : evaluate(pos);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
             if (alpha >= beta) return alpha;
         }
         if (inCheck) depth++;  // check extension
-        if (depth <= 0) return qsearch(pos, alpha, beta, ply, true);
+        if (depth <= 0) return qsearch(pos, alpha, beta, ply);
         countNode();
 
         TTData tte;
@@ -1524,6 +1573,48 @@ struct Searcher {
         return best;
     }
 };
+
+static bool searchSuite() {
+    bool ok = true;
+    Position stalemate;
+    const bool parsed = setFen(stalemate, "7k/5K2/6Q1/8/8/8/8/8 b - - 0 1");
+    Searcher q;
+    q.clear();
+    q.pieceStack[0] = NO_PIECE;
+    q.moveStack[0] = 0;
+    q.keyCount = 1;
+    if (parsed) q.keyStack[0] = stalemate.key;
+    ttClear();
+    abortSearch = false;
+
+    const int staleScore = parsed ? q.qsearch(stalemate, -INF, INF, 0) : 12345;
+    const bool stalemateGood = parsed && staleScore == 0;
+    ok &= stalemateGood;
+    std::printf("%s queen-on-board stalemate at qsearch horizon (score %d)\\n",
+                stalemateGood ? "OK  " : "FAIL", staleScore);
+
+    const int staticScore = parsed ? evaluate(stalemate) : 0;
+    const int cutoffScore = parsed ? q.qsearch(stalemate, -INF, staticScore - 1, 0) : 12345;
+    const bool cutoffGood = parsed && cutoffScore == 0;
+    ok &= cutoffGood;
+    std::printf("%s stalemate detected before stand-pat beta cutoff\\n", cutoffGood ? "OK  " : "FAIL");
+
+    Position start;
+    const bool startParsed = setFen(start, START_FEN);
+    Searcher quiet;
+    quiet.clear();
+    quiet.pieceStack[0] = NO_PIECE;
+    quiet.moveStack[0] = 0;
+    ttClear();
+    const int quietScore = startParsed ? quiet.qsearch(start, -INF, INF, 0) : 12345;
+    const bool quietGood = startParsed && quietScore == evaluate(start);
+    ok &= quietGood;
+    std::printf("%s non-stalemate quiet position keeps stand-pat score\\n", quietGood ? "OK  " : "FAIL");
+
+    ttClear();
+    std::printf(ok ? "search suite: ALL PASSED\\n" : "search suite: FAILED\\n");
+    return ok;
+}
 
 static std::vector<Searcher*> searchers;
 
@@ -1822,7 +1913,15 @@ static bool handleCommand(const std::string& line) {
     } else if (cmd == "d") {
         printBoard(rootPos);
     } else if (cmd == "evalsym") {
-        evalSymmetryTest();
+        if (evalSymmetryTest() != 0) {
+            std::fflush(stdout);
+            std::exit(1);
+        }
+    } else if (cmd == "searchsuite") {
+        if (!searchSuite()) {
+            std::fflush(stdout);
+            std::exit(1);
+        }
     } else if (cmd == "eval") {
         std::printf("static eval (side to move): %d cp\n", evaluate(rootPos));
     } else if (cmd == "perft") {
