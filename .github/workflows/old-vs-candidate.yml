@@ -1,0 +1,58 @@
+name: CAT ZERO old vs candidate
+
+on:
+  push:
+    branches:
+      - dev/fen-parser-hardening
+  workflow_dispatch:
+
+jobs:
+  head-to-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build old and candidate engines
+        run: |
+          git fetch origin main
+          git show origin/main:main.cpp > old_main.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-old old_main.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-candidate main.cpp
+          echo "OLD_BASE=$(git rev-parse origin/main)" >> $GITHUB_ENV
+          echo "CANDIDATE=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+      - name: Install fastchess and opening book
+        run: |
+          if wget -q https://github.com/Disservin/fastchess/releases/download/v1.8.0-alpha/fastchess-linux-x86-64.tar; then
+            tar -xf fastchess-linux-x86-64.tar
+            mv fastchess-linux-x86-64/fastchess ./fastchess
+          else
+            git clone --depth 1 https://github.com/Disservin/fastchess.git fc-src
+            make -C fc-src -j4
+            cp fc-src/fastchess ./fastchess
+          fi
+          chmod +x fastchess
+          wget -q https://github.com/official-stockfish/books/raw/refs/heads/master/UHO_Lichess_4852_v1.epd.zip
+          unzip -o -q UHO_Lichess_4852_v1.epd.zip
+
+      - name: Play paired games
+        run: |
+          ./fastchess -repeat -rounds 20 -concurrency 2 \
+            -engine cmd=./cat-old name=CAT_OLD \
+            -engine cmd=./cat-candidate name=CAT_CANDIDATE \
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
+            -openings file=UHO_Lichess_4852_v1.epd format=epd order=random \
+            -draw movenumber=40 movecount=8 score=10 \
+            -pgnout file=old_vs_candidate.pgn
+
+      - name: Save match record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-old-vs-candidate-pgn
+          path: old_vs_candidate.pgn
+          if-no-files-found: warn
