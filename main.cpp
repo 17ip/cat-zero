@@ -1206,6 +1206,7 @@ struct Searcher {
     uint64_t nodes = 0;
     std::atomic<uint64_t> sharedNodes{0};
     int history[2][64][64];
+    int16_t captureHist[12][64][6];
     int16_t contHist[12][64][12][64];
     Move counter[12][64];
     Move killers[MAX_PLY + 2][2];
@@ -1219,6 +1220,7 @@ struct Searcher {
 
     void clear() {
         std::memset(history, 0, sizeof(history));
+        std::memset(captureHist, 0, sizeof(captureHist));
         std::memset(contHist, 0, sizeof(contHist));
         std::memset(counter, 0, sizeof(counter));
         std::memset(killers, 0, sizeof(killers));
@@ -1270,8 +1272,9 @@ struct Searcher {
                 if (victim != NO_TYPE) {
                     const int attacker = typeOf(pc);
                     const int mvv = victim * 16 + (5 - attacker);
+                    const int learned = captureHist[pc][to][victim] / 16;
                     const bool good = qs || SEE_VAL[victim] >= SEE_VAL[attacker] || seeGE(p, m, 0);
-                    sc = good ? 1000000 + mvv : -200000 + mvv;
+                    sc = (good ? 1000000 : -200000) + mvv + learned;
                 } else if (qs) {
                     sc = 0;
                 } else if (m == killers[ply][0]) {
@@ -1421,8 +1424,8 @@ struct Searcher {
         Move bestMove = 0;
         const int origAlpha = alpha;
         int legal = 0;
-        Move quiets[64];
-        int nQuiets = 0;
+        Move quiets[64], captures[64];
+        int nQuiets = 0, nCaptures = 0;
         bool skipQuiets = false;
 
         for (int i = 0; i < ml.count; i++) {
@@ -1493,8 +1496,8 @@ struct Searcher {
                     for (int j = ply + 1; j < pvLen[ply + 1]; j++) pvTable[ply][j] = pvTable[ply + 1][j];
                     pvLen[ply] = pvLen[ply + 1];
                     if (alpha >= beta) {
+                        const int bonus = std::min(150 * depth - 50, 1500);
                         if (quiet) {
-                            const int bonus = std::min(150 * depth - 50, 1500);
                             gravity(history[us][from][to], bonus);
                             if (prevPc != NO_PIECE) {
                                 gravity16(contHist[prevPc][prevTo][pc][to], bonus);
@@ -1510,12 +1513,22 @@ struct Searcher {
                                 killers[ply][1] = killers[ply][0];
                                 killers[ply][0] = m;
                             }
+                        } else if (isCap) {
+                            const int victim = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[to]);
+                            gravity16(captureHist[pc][to][victim], bonus);
+                            for (int j = 0; j < nCaptures; j++) {
+                                const Move q = captures[j];
+                                const int qf = mFrom(q), qt = mTo(q), qpc = pos.board[qf];
+                                const int qv = (mFlags(q) & F_EP) ? PAWN : typeOf(pos.board[qt]);
+                                gravity16(captureHist[qpc][qt][qv], -bonus);
+                            }
                         }
                         break;
                     }
                 }
             }
             if (quiet && nQuiets < 64) quiets[nQuiets++] = m;
+            else if (isCap && nCaptures < 64) captures[nCaptures++] = m;
         }
 
         if (legal == 0) return inCheck ? -MATE + ply : 0;
