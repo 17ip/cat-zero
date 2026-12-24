@@ -2371,9 +2371,11 @@ static bool handleCommand(const std::string& line) {
             genLegal(rootPos, ml);
             U64 total = 0;
             for (int i = 0; i < ml.count; i++) {
-                Position np = rootPos;
-                makeMove(np, ml.moves[i]);
-                U64 n = perftDepth <= 1 ? 1 : perft(np, perftDepth - 1);
+                U64 n = 0;
+                {
+                    ScopedMove made(rootPos, ml.moves[i]);
+                    n = perftDepth <= 1 ? 1 : perft(rootPos, perftDepth - 1);
+                }
                 total += n;
                 std::printf("%s: %llu\n", moveToStr(ml.moves[i]).c_str(), (unsigned long long)n);
             }
