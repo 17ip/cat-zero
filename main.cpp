@@ -1441,11 +1441,18 @@ static inline int nonPawnMaterial(const Position& p, int c) {
 }
 
 // Null-move cutoffs are least trustworthy in low-material endgames, where
-// passing can be better than making a legal move (zugzwang). Verify those
-// fail-highs with a real search before accepting the cutoff.
+// passing can be better than making a legal move (zugzwang). Stockfish also
+// verifies very deep fail-highs even when material is not low.
 static inline bool needsNullMoveVerification(const Position& p, int c, int depth) {
-    return depth >= 8 &&
-           nonPawnMaterial(p, c) <= MAT[ROOK] + MAT[BISHOP];
+    return depth >= 16 ||
+           (depth >= 8 && nonPawnMaterial(p, c) <= MAT[ROOK] + MAT[BISHOP]);
+}
+
+// Keep the reduction adaptive: deeper searches and larger eval margins justify
+// a deeper null search, while shallow plies get a conservative margin bonus.
+static inline int nullMoveReduction(int depth, int eval, int beta, int ply) {
+    const int evalReduction = std::min((eval - beta) / 261, std::max(0, ply / 2));
+    return 3 + depth / 3 + evalReduction;
 }
 
 static inline void pickMove(MoveList& ml, int i) {
@@ -1508,8 +1515,10 @@ struct Searcher {
     int pieceStack[MAX_PLY + 4];
     U64 keyStack[4096 + MAX_PLY];
     int keyCount = 0;
+    int nmpMinPly = 0;
 
     void clear() {
+        nmpMinPly = 0;
         std::memset(history, 0, sizeof(history));
         std::memset(pawnCorrection, 0, sizeof(pawnCorrection));
         std::memset(pieceCorrection, 0, sizeof(pieceCorrection));
@@ -1751,9 +1760,12 @@ struct Searcher {
         if (!pvNode && !inCheck) {
             // reverse futility pruning
             if (depth <= 7 && staticEval - (75 * depth - (improving ? 50 : 0)) >= beta) return staticEval;
-            // null-move pruning
-            if (allowNull && depth >= 3 && staticEval >= beta && nonPawnMaterial(pos, us) >= MAT[ROOK]) {
-                const int R = 3 + depth / 4 + std::min((staticEval - beta) / 200, 2);
+            // Null-move pruning, adapted from Stockfish's dynamic reduction
+            // and verification scheme. The synthetic null subtree itself does
+            // not recursively launch another null search.
+            if (allowNull && ply >= nmpMinPly && depth >= 3 &&
+                staticEval >= beta && nonPawnMaterial(pos, us) >= MAT[ROOK]) {
+                const int R = nullMoveReduction(depth, staticEval, beta, ply);
                 Position np = pos;
                 makeNull(np);
                 keyStack[keyCount++] = np.key;
@@ -1762,18 +1774,26 @@ struct Searcher {
                 const int sc = -negamax(np, depth - 1 - R, -beta, -beta + 1, ply + 1, false);
                 keyCount--;
                 if (abortSearch.load(std::memory_order_relaxed)) return 0;
+
                 if (sc >= beta) {
                     if (needsNullMoveVerification(pos, us, depth)) {
-                        const int verify = negamax(pos, depth - R, beta - 1, beta, ply, false);
+                        // Verify at the original node. Suppress NMP only close
+                        // to this node, then permit it deeper in the subtree.
+                        const int oldNmpMinPly = nmpMinPly;
+                        nmpMinPly = ply + 3 * std::max(0, depth - R) / 4;
+                        const int verify = negamax(pos, depth - R, beta - 1, beta, ply, true);
+                        nmpMinPly = oldNmpMinPly;
                         if (abortSearch.load(std::memory_order_relaxed)) return 0;
-                        if (verify < beta) {
-                            // The null fail-high was not confirmed; search legal moves.
-                        } else {
-                            return verify >= MATE_IN_MAX ? beta : verify;
-                        }
+                        if (verify >= beta)
+                            return sc >= MATE_IN_MAX ? beta : sc;
+                        // A failed verification means legal moves must be searched.
                     } else {
                         return sc >= MATE_IN_MAX ? beta : sc;
                     }
+                } else if (sc >= beta - 57 && depth >= 2) {
+                    // A near fail-low suggests a real move may hold beta.
+                    // Search this node's legal moves one ply shallower.
+                    depth--;
                 }
             }
         }
@@ -1940,6 +1960,7 @@ struct Searcher {
     Move iterate(const Position& root, int maxDepth, bool isMain, Move fallback) {
         Position pos = root;
         keyCount = 0;
+        nmpMinPly = 0;
         for (U64 k : gameKeys) keyStack[keyCount++] = k;
         nodes = 0;
         sharedNodes.store(0, std::memory_order_relaxed);
@@ -2111,10 +2132,18 @@ static bool searchSuite() {
     const bool nmpVerifyGood = nmpPositionsParsed &&
         needsNullMoveVerification(lowMaterialNmp, WHITE, 8) &&
         !needsNullMoveVerification(lowMaterialNmp, WHITE, 7) &&
-        !needsNullMoveVerification(queenMaterialNmp, WHITE, 10);
-    ok &= nmpVerifyGood;
-    std::printf("%s null-move verification is limited to deep low-material fail-highs\n",
+        !needsNullMoveVerification(queenMaterialNmp, WHITE, 10) &&
+        needsNullMoveVerification(queenMaterialNmp, WHITE, 16);
+    const bool nmpReductionGood =
+        nullMoveReduction(9, 100, 0, 0) < nullMoveReduction(12, 100, 0, 0) &&
+        nullMoveReduction(9, 600, 0, 8) > nullMoveReduction(9, 100, 0, 8) &&
+        nullMoveReduction(9, 600, 0, 0) == nullMoveReduction(9, 100, 0, 0);
+    ok &= nmpVerifyGood && nmpReductionGood;
+    std::printf("%s null-move verification covers low material and very deep nodes\n",
                 nmpVerifyGood ? "OK  " : "FAIL");
+    ok &= nmpReductionGood;
+    std::printf("%s Stockfish-style null reduction scales with depth and eval margin\n",
+                nmpReductionGood ? "OK  " : "FAIL");
 
     Position loneMinor;
     const bool minorParsed = setFen(loneMinor, "7k/8/8/8/8/8/8/KB6 w - - 0 1");
