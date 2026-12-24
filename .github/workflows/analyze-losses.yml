@@ -1,0 +1,128 @@
+name: CAT ZERO loss analysis
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Stockfish ladder run ID"
+        required: true
+        default: "51536736576"
+      nodes_per_position:
+        description: "Stockfish nodes per position"
+        required: true
+        default: "1200"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  analyze:
+    name: Loss analysis vs Stockfish ${{ matrix.elo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        elo: [2400, 2600, 2800]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download source PGN
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          name: cat-zero-vs-stockfish-19-${{ matrix.elo }}
+          path: pgn
+      - name: Build Stockfish 19
+        run: |
+          git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git stockfish-src
+          make -C stockfish-src/src -j2 build ARCH=x86-64-avx2
+          cp stockfish-src/src/stockfish ./stockfish
+          chmod +x ./stockfish
+      - name: Install parser
+        run: python -m pip install --disable-pip-version-check python-chess
+      - name: Analyze lost games
+        env:
+          ELO_LEVEL: ${{ matrix.elo }}
+          NODES: ${{ inputs.nodes_per_position }}
+        run: |
+          cat > analyze_losses.py <<'PY'
+          import csv, glob, os, statistics
+          import chess, chess.pgn, chess.engine
+          elo, nodes = os.environ["ELO_LEVEL"], int(os.environ["NODES"])
+          files = sorted(set(glob.glob("pgn/**/*.pgn", recursive=True) + glob.glob("pgn/*.pgn")))
+          if not files: raise SystemExit("No PGN found in downloaded artifact.")
+          engine = chess.engine.SimpleEngine.popen_uci("./stockfish")
+          engine.configure({"Threads": 1, "Hash": 128})
+          rows, lost_games, game_no = [], 0, 0
+          try:
+              for path in files:
+                  with open(path, encoding="utf-8", errors="replace") as f:
+                      while (game := chess.pgn.read_game(f)) is not None:
+                          game_no += 1
+                          h = game.headers
+                          white, black, result = h.get("White",""), h.get("Black",""), h.get("Result","*")
+                          if "cat" in white.lower() and "zero" in white.lower(): cat = chess.WHITE
+                          elif "cat" in black.lower() and "zero" in black.lower(): cat = chess.BLACK
+                          else: continue
+                          if not ((cat == chess.WHITE and result == "0-1") or (cat == chess.BLACK and result == "1-0")): continue
+                          lost_games += 1
+                          board, cat_move_no, first_swing = game.board(), 0, False
+                          for move in game.mainline_moves():
+                              if board.turn == cat:
+                                  cat_move_no += 1
+                                  fen = board.fen()
+                                  before = engine.analyse(board, chess.engine.Limit(nodes=nodes))
+                                  before_cp = before["score"].pov(cat).score(mate_score=100000)
+                                  best = before.get("pv", [None])[0]
+                                  best_san = board.san(best) if best else ""
+                                  played_san = board.san(move)
+                                  board.push(move)
+                                  after = engine.analyse(board, chess.engine.Limit(nodes=nodes))
+                                  after_cp = after["score"].pov(cat).score(mate_score=100000)
+                                  loss = before_cp - after_cp
+                                  phase = "opening" if board.ply() < 20 else ("middlegame" if board.ply() < 80 else "endgame")
+                                  swing = (not first_swing and loss >= 100)
+                                  first_swing = first_swing or swing
+                                  rows.append({
+                                      "elo":elo, "game_no":game_no, "white":white, "black":black,
+                                      "cat_side":"White" if cat else "Black", "result":result,
+                                      "opening":h.get("Opening",""), "cat_move_no":cat_move_no,
+                                      "ply":board.ply(), "phase":phase, "fen_before":fen,
+                                      "played":played_san, "best":best_san, "eval_before_cp":before_cp,
+                                      "eval_after_cp":after_cp, "cp_loss":loss,
+                                      "severity":"blunder" if loss >= 200 else ("mistake" if loss >= 100 else ("inaccuracy" if loss >= 50 else "small/none")),
+                                      "first_swing_ge_100cp":swing, "nodes":nodes
+                                  })
+                              else: board.push(move)
+          finally: engine.quit()
+          csv_path = f"loss-analysis-{elo}.csv"
+          fields = list(rows[0]) if rows else ["elo","message"]
+          with open(csv_path,"w",newline="",encoding="utf-8") as f:
+              w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows(rows)
+          swings=[r for r in rows if r.get("first_swing_ge_100cp")]
+          blunders=[r for r in rows if r.get("cp_loss",0)>=200]
+          mistakes=[r for r in rows if 100<=r.get("cp_loss",0)<200]
+          inaccuracies=[r for r in rows if 50<=r.get("cp_loss",0)<100]
+          mean=statistics.mean([r["cp_loss"] for r in rows]) if rows else 0
+          with open(f"summary-{elo}.md","w",encoding="utf-8") as f:
+              f.write(f"# CAT ZERO loss analysis: Stockfish {elo}\n\n")
+              f.write(f"- Lost games: **{lost_games}**\n- CAT ZERO moves analyzed: **{len(rows)}**\n")
+              f.write(f"- First swings >=100 cp: **{len(swings)}**\n- Drops >=200 cp: **{len(blunders)}**\n")
+              f.write(f"- Drops 100-199 cp: **{len(mistakes)}**\n- Drops 50-99 cp: **{len(inaccuracies)}**\n")
+              f.write(f"- Mean signed score drop: **{mean:.1f} cp**\n\n")
+              f.write("| Game | Side | Move | Played | Best | Loss cp | Phase | Opening |\n|---:|---|---:|---|---|---:|---|---|\n")
+              for r in swings:
+                  f.write(f"| {r['game_no']} | {r['cat_side']} | {r['cat_move_no']} | {r['played']} | {r['best']} | {r['cp_loss']} | {r['phase']} | {r['opening']} |\n")
+              f.write("\nScreening only: fixed-node scores can be noisy. Validate recurring/largest errors at higher depth before changing engine code.\n")
+          print(f"Analyzed {lost_games} losses and {len(rows)} CAT ZERO moves at {nodes} nodes/position.")
+          PY
+          python analyze_losses.py
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-loss-analysis-${{ matrix.elo }}
+          path: |
+            loss-analysis-${{ matrix.elo }}.csv
+            summary-${{ matrix.elo }}.md
+          if-no-files-found: warn
