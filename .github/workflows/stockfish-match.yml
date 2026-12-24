@@ -1,4 +1,4 @@
-name: CAT ZERO vs Stockfish
+name: CAT ZERO vs Stockfish 19 strength ladder
 
 on:
   push:
@@ -8,8 +8,13 @@ on:
 
 jobs:
   stockfish-match:
+    name: Stockfish 19 at ${{ matrix.elo }} Elo
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        elo: [2400, 2600, 2800]
     steps:
       - name: Checkout CAT ZERO
         uses: actions/checkout@v4
@@ -36,26 +41,18 @@ jobs:
           ./fastchess --compliance ./cat-zero
           ./fastchess --compliance ./stockfish
 
-      - name: CAT ZERO vs Stockfish 19 at 1600 Elo
+      - name: CAT ZERO vs Stockfish 19, 100 games
         run: |
-          ./fastchess -repeat -rounds 20 -concurrency 2 \
+          ./fastchess -repeat -rounds 50 -concurrency 4 \
             -engine cmd=./cat-zero name=CAT_ZERO \
-            -engine cmd=./stockfish name=STOCKFISH_19 option.UCI_LimitStrength=true option.UCI_Elo=1600 \
-            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
-            -pgnout file=cat-zero-vs-stockfish-1600.pgn
+            -engine cmd=./stockfish name=STOCKFISH_19_${{ matrix.elo }} option.UCI_LimitStrength=true option.UCI_Elo=${{ matrix.elo }} \
+            -each tc=2+0.1 option.Hash=16 option.Threads=1 \
+            -pgnout file=cat-zero-vs-stockfish-${{ matrix.elo }}.pgn
 
-      - name: CAT ZERO vs Stockfish 19 at 2000 Elo
-        run: |
-          ./fastchess -repeat -rounds 20 -concurrency 2 \
-            -engine cmd=./cat-zero name=CAT_ZERO \
-            -engine cmd=./stockfish name=STOCKFISH_19 option.UCI_LimitStrength=true option.UCI_Elo=2000 \
-            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
-            -pgnout file=cat-zero-vs-stockfish-2000.pgn
-
-      - name: Save match PGNs
+      - name: Save PGN
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cat-zero-vs-stockfish-19-pgn
-          path: cat-zero-vs-stockfish-*.pgn
+          name: cat-zero-vs-stockfish-19-${{ matrix.elo }}
+          path: cat-zero-vs-stockfish-${{ matrix.elo }}.pgn
           if-no-files-found: warn
