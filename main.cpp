@@ -2113,7 +2113,7 @@ static bool searchSuite() {
         !needsNullMoveVerification(lowMaterialNmp, WHITE, 7) &&
         !needsNullMoveVerification(queenMaterialNmp, WHITE, 10);
     ok &= nmpVerifyGood;
-    std::printf("%s null-move verification is limited to deep low-material fail-highs\\n",
+    std::printf("%s null-move verification is limited to deep low-material fail-highs\n",
                 nmpVerifyGood ? "OK  " : "FAIL");
 
     Position loneMinor;
