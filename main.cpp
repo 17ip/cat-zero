@@ -1611,11 +1611,6 @@ struct Searcher {
             if (kingExposed(np, us)) continue;
             legal++;
 
-            // A proven mate-in-one is the highest possible score. Detect it
-            // before pruning or reductions so no heuristic can discard it.
-            if (isInCheck(np) && !hasLegalMove(np))
-                return MATE - (ply + 1);
-
             const int histScore =
                 quiet ? history[us][from][to] + (prevPc != NO_PIECE ? contHist[prevPc][prevTo][pc][to] : 0) : 0;
             const bool givesCheck = (quiet && legal > 1) ? isInCheck(np) : false;
