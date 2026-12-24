@@ -1440,6 +1440,14 @@ static inline int nonPawnMaterial(const Position& p, int c) {
            popcnt(p.bb[c * 6 + QUEEN]) * MAT[QUEEN];
 }
 
+// Null-move cutoffs are least trustworthy in low-material endgames, where
+// passing can be better than making a legal move (zugzwang). Verify those
+// fail-highs with a real search before accepting the cutoff.
+static inline bool needsNullMoveVerification(const Position& p, int c, int depth) {
+    return depth >= 8 &&
+           nonPawnMaterial(p, c) <= MAT[ROOK] + MAT[BISHOP];
+}
+
 static inline void pickMove(MoveList& ml, int i) {
     int best = i;
     for (int j = i + 1; j < ml.count; j++)
@@ -1754,7 +1762,19 @@ struct Searcher {
                 const int sc = -negamax(np, depth - 1 - R, -beta, -beta + 1, ply + 1, false);
                 keyCount--;
                 if (abortSearch.load(std::memory_order_relaxed)) return 0;
-                if (sc >= beta) return sc >= MATE_IN_MAX ? beta : sc;
+                if (sc >= beta) {
+                    if (needsNullMoveVerification(pos, us, depth)) {
+                        const int verify = negamax(pos, depth - R, beta - 1, beta, ply, false);
+                        if (abortSearch.load(std::memory_order_relaxed)) return 0;
+                        if (verify < beta) {
+                            // The null fail-high was not confirmed; search legal moves.
+                        } else {
+                            return verify >= MATE_IN_MAX ? beta : verify;
+                        }
+                    } else {
+                        return sc >= MATE_IN_MAX ? beta : sc;
+                    }
+                }
             }
         }
         if (depth >= 4 && !ttMove) depth--;  // internal iterative reduction
@@ -2083,6 +2103,18 @@ static bool searchSuite() {
     const bool rule50KeyGood = transpositionKey(clockA) != transpositionKey(clockB);
     ok &= rule50KeyGood;
     std::printf("%s TT key distinguishes fifty-move clock\n", rule50KeyGood ? "OK  " : "FAIL");
+
+    Position lowMaterialNmp, queenMaterialNmp;
+    const bool nmpPositionsParsed =
+        setFen(lowMaterialNmp, "7k/8/8/8/8/8/6RB/K7 w - - 0 1") &&
+        setFen(queenMaterialNmp, "7k/8/8/8/8/8/6Q1/K7 w - - 0 1");
+    const bool nmpVerifyGood = nmpPositionsParsed &&
+        needsNullMoveVerification(lowMaterialNmp, WHITE, 8) &&
+        !needsNullMoveVerification(lowMaterialNmp, WHITE, 7) &&
+        !needsNullMoveVerification(queenMaterialNmp, WHITE, 10);
+    ok &= nmpVerifyGood;
+    std::printf("%s null-move verification is limited to deep low-material fail-highs\\n",
+                nmpVerifyGood ? "OK  " : "FAIL");
 
     Position loneMinor;
     const bool minorParsed = setFen(loneMinor, "7k/8/8/8/8/8/8/KB6 w - - 0 1");
