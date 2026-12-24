@@ -1,5 +1,10 @@
 name: CAT ZERO loss analysis
 on:
+  push:
+    branches:
+      - dev/fen-parser-hardening
+    paths:
+      - .github/workflows/analyze-losses.yml
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -29,7 +34,7 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.source_run_id }}
+          run-id: ${{ github.event.inputs.source_run_id || '51536736576' }}
           name: cat-zero-vs-stockfish-19-${{ matrix.elo }}
           path: pgn
       - name: Build Stockfish 19
@@ -43,7 +48,7 @@ jobs:
       - name: Analyze lost games
         env:
           ELO_LEVEL: ${{ matrix.elo }}
-          NODES: ${{ inputs.nodes_per_position }}
+          NODES: ${{ github.event.inputs.nodes_per_position || '1200' }}
         run: |
           cat > analyze_losses.py <<'PY'
           import csv, glob, os, statistics
