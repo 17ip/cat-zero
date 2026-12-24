@@ -1067,6 +1067,25 @@ static int rookBehindPassedPawnBonus(const Position& p, int color, int rookSq) {
     return 0;
 }
 
+// Return the union of pawn attacks into the opposing king zone and the
+// number of individual pawns contributing to that pressure.
+static inline int kingRingPawnAttacks(const Position& p, int attackerColor, U64& attackedSquares) {
+    const int victim = attackerColor ^ 1;
+    const U64 zone = KING_ZONE_BB[victim][kingSq(p, victim)];
+    U64 pawns = p.bb[attackerColor * 6 + PAWN];
+    attackedSquares = 0;
+    int attackers = 0;
+    while (pawns) {
+        const int sq = popLsb(pawns);
+        const U64 hits = pawnAtt[attackerColor][sq] & zone;
+        if (hits) {
+            ++attackers;
+            attackedSquares |= hits;
+        }
+    }
+    return attackers;
+}
+
 static int evaluate(const Position& p) {
     const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
@@ -1085,6 +1104,13 @@ static int evaluate(const Position& p) {
         const int ksq = kingSq(p, c), eksq = kingSq(p, them);
         const U64 mobArea = ~(p.occ[c] | pawnAttBB[them]);
         const U64 zone = KING_ZONE_BB[them][eksq];
+        U64 pawnRingAttacks = 0;
+        const int pawnRingAttackers = kingRingPawnAttacks(p, c, pawnRingAttacks);
+        if (pawnRingAttackers) {
+            atkCount[c] += pawnRingAttackers;
+            kingRingDoubleAttacks[c] |= kingRingAttacks[c] & pawnRingAttacks;
+            kingRingAttacks[c] |= pawnRingAttacks;
+        }
         const int up = c == WHITE ? 8 : -8;
 
         // pawns
@@ -2122,6 +2148,21 @@ static bool searchSuite() {
     ok &= kingSafetyGood;
     std::printf("%s king safety detects weak squares under concentrated attack (%d vs %d)\\n",
                 kingSafetyGood ? "OK  " : "FAIL", pressureWeak, safeWeak);
+
+    Position pawnRingPressure, pawnRingQuiet;
+    const bool pawnRingParsed =
+        setFen(pawnRingPressure, "6k1/8/5P1P/8/8/8/8/K7 b - - 0 1") &&
+        setFen(pawnRingQuiet, "6k1/8/8/8/8/8/8/K7 b - - 0 1");
+    U64 pawnPressureSquares = 0, pawnQuietSquares = 0;
+    const int pawnPressureCount = pawnRingParsed
+        ? kingRingPawnAttacks(pawnRingPressure, WHITE, pawnPressureSquares) : -1;
+    const int pawnQuietCount = pawnRingParsed
+        ? kingRingPawnAttacks(pawnRingQuiet, WHITE, pawnQuietSquares) : -1;
+    const bool pawnRingGood = pawnRingParsed && pawnPressureCount == 2 &&
+        pawnQuietCount == 0 && (pawnPressureSquares & bit(54));
+    ok &= pawnRingGood;
+    std::printf("%s pawn storms contribute individual attackers and king-zone squares\\n",
+                pawnRingGood ? "OK  " : "FAIL");
 
     Searcher repetition;
     repetition.clear();
