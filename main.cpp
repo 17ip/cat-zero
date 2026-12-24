@@ -1805,6 +1805,27 @@ static bool searchSuite() {
     ok &= cutoffGood;
     std::printf("%s stalemate detected before stand-pat beta cutoff\n", cutoffGood ? "OK  " : "FAIL");
 
+    Position horizonMate, horizonCheck;
+    const bool horizonMateParsed = setFen(horizonMate, "7k/6Q1/5K2/8/8/8/8/8 b - - 0 1");
+    const bool horizonCheckParsed = setFen(horizonCheck, "7k/8/8/8/8/8/8/K6R b - - 0 1");
+    ttClear();
+    const int horizonMateScore = horizonMateParsed
+        ? q.qsearch(horizonMate, -INF, INF, MAX_PLY - 1) : 12345;
+    const bool horizonMateGood = horizonMateParsed && isInCheck(horizonMate) &&
+        !hasLegalMove(horizonMate) && horizonMateScore == -MATE + MAX_PLY - 1;
+    ok &= horizonMateGood;
+    std::printf("%s checkmate is recognized at the hard qsearch horizon\n",
+                horizonMateGood ? "OK  " : "FAIL");
+    ttClear();
+    const int horizonCheckScore = horizonCheckParsed
+        ? q.qsearch(horizonCheck, -INF, INF, MAX_PLY - 1) : 12345;
+    const bool horizonCheckGood = horizonCheckParsed && isInCheck(horizonCheck) &&
+        hasLegalMove(horizonCheck) && horizonCheckScore > -MATE_IN_MAX &&
+        horizonCheckScore < MATE_IN_MAX;
+    ok &= horizonCheckGood;
+    std::printf("%s checked king with legal evasions is not scored as mate\n",
+                horizonCheckGood ? "OK  " : "FAIL");
+
     Position start;
     const bool startParsed = setFen(start, START_FEN);
     Searcher quiet;
