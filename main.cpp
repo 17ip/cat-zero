@@ -707,6 +707,14 @@ static bool fenParserSuite() {
     return ok;
 }
 
+static bool samePosition(const Position& a, const Position& b) {
+    for (int i = 0; i < 12; ++i) if (a.bb[i] != b.bb[i]) return false;
+    for (int i = 0; i < 2; ++i) if (a.occ[i] != b.occ[i]) return false;
+    for (int i = 0; i < 64; ++i) if (a.board[i] != b.board[i]) return false;
+    return a.side == b.side && a.castle == b.castle && a.ep == b.ep &&
+           a.halfmove == b.halfmove && a.fullmove == b.fullmove && a.key == b.key;
+}
+
 static bool perftSuite() {
     bool ok = fenParserSuite();
     {   // magic lookups must agree with the slow ray method
@@ -747,6 +755,36 @@ static bool perftSuite() {
         const bool good = parsed && nullPos.halfmove == before;
         ok &= good;
         std::printf("%s null move preserves fifty-move clock\n", good ? "OK  " : "FAIL");
+    }
+    {
+        // Exercise every generated move type and require an exact state round-trip.
+        static const char* roundTripFens[] = {
+            START_FEN,
+            "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", // both castling sides
+            "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2",   // en passant
+            "7k/P7/8/8/8/8/8/7K w - - 0 1",        // promotions
+            "4k3/8/8/3p4/4P3/8/8/4K3 w - - 7 9"    // capture and clocks
+        };
+        bool roundTripOk = true;
+        int testedMoves = 0;
+        for (const char* fen : roundTripFens) {
+            Position test;
+            if (!setFen(test, fen)) { roundTripOk = false; break; }
+            const Position original = test;
+            MoveList moves;
+            genMoves(test, moves, false);
+            for (int i = 0; i < moves.count; ++i) {
+                UndoState undo;
+                doMove(test, moves.moves[i], undo);
+                undoMove(test, moves.moves[i], undo);
+                ++testedMoves;
+                if (!samePosition(test, original)) { roundTripOk = false; break; }
+            }
+            if (!roundTripOk) break;
+        }
+        ok &= roundTripOk;
+        std::printf("%s Make/Undo exact round-trip (%d moves across special-move positions)\\n",
+                    roundTripOk ? "OK  " : "FAIL", testedMoves);
     }
     for (const PerftCase& c : PERFT_CASES) {
         Position p;
