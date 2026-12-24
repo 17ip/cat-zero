@@ -1,0 +1,61 @@
+name: CAT ZERO vs Stockfish
+
+on:
+  push:
+    branches:
+      - dev/fen-parser-hardening
+  workflow_dispatch:
+
+jobs:
+  stockfish-match:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout CAT ZERO
+        uses: actions/checkout@v4
+
+      - name: Build CAT ZERO
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-zero main.cpp
+
+      - name: Build Stockfish 19
+        run: |
+          git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git stockfish-src
+          make -C stockfish-src/src -j2 build ARCH=x86-64-avx2
+          cp stockfish-src/src/stockfish ./stockfish
+          chmod +x ./stockfish
+
+      - name: Build fastchess
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+
+      - name: Check UCI compliance
+        run: |
+          ./fastchess --compliance ./cat-zero
+          ./fastchess --compliance ./stockfish
+
+      - name: CAT ZERO vs Stockfish 19 at 1600 Elo
+        run: |
+          ./fastchess -repeat -rounds 20 -concurrency 2 \
+            -engine cmd=./cat-zero name=CAT_ZERO \
+            -engine cmd=./stockfish name=STOCKFISH_19 option.UCI_LimitStrength=true option.UCI_Elo=1600 \
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
+            -pgnout file=cat-zero-vs-stockfish-1600.pgn
+
+      - name: CAT ZERO vs Stockfish 19 at 2000 Elo
+        run: |
+          ./fastchess -repeat -rounds 20 -concurrency 2 \
+            -engine cmd=./cat-zero name=CAT_ZERO \
+            -engine cmd=./stockfish name=STOCKFISH_19 option.UCI_LimitStrength=true option.UCI_Elo=2000 \
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
+            -pgnout file=cat-zero-vs-stockfish-2000.pgn
+
+      - name: Save match PGNs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-vs-stockfish-19-pgn
+          path: cat-zero-vs-stockfish-*.pgn
+          if-no-files-found: warn
