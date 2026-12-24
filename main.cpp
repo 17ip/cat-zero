@@ -273,6 +273,18 @@ static inline U64 pawnStructureKey(const Position& p) {
     return key;
 }
 
+// Non-pawn placement key, also relative to the side to move.
+static inline U64 piecePlacementKey(const Position& p) {
+    U64 key = 0;
+    for (int pc = 0; pc < 12; pc++) {
+        if (pc % 6 == PAWN) continue;
+        U64 pieces = p.bb[pc];
+        while (pieces) key ^= zPiece[pc][popLsb(pieces)];
+    }
+    if (p.side == BLACK) key ^= zSide;
+    return key;
+}
+
 static inline U64 occAll(const Position& p) { return p.occ[0] | p.occ[1]; }
 // The fifty-move clock changes search outcomes, so TT entries must distinguish it.
 static inline U64 transpositionKey(const Position& p) { return p.key ^ zRule50[std::min(p.halfmove, 100)]; }
@@ -1233,6 +1245,7 @@ struct Searcher {
     struct PawnCorrectionEntry { U64 key; int16_t value; int16_t pad; };
     static const int PAWN_CORRECTION_SIZE = 1 << 14;
     PawnCorrectionEntry pawnCorrection[PAWN_CORRECTION_SIZE];
+    PawnCorrectionEntry pieceCorrection[PAWN_CORRECTION_SIZE];
 #if CAT_ZERO_CAPTURE_HISTORY
     int16_t captureHist[12][64][6];
 #endif
@@ -1250,6 +1263,7 @@ struct Searcher {
     void clear() {
         std::memset(history, 0, sizeof(history));
         std::memset(pawnCorrection, 0, sizeof(pawnCorrection));
+        std::memset(pieceCorrection, 0, sizeof(pieceCorrection));
 #if CAT_ZERO_CAPTURE_HISTORY
         std::memset(captureHist, 0, sizeof(captureHist));
 #endif
@@ -1267,6 +1281,18 @@ struct Searcher {
         PawnCorrectionEntry& entry = pawnCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
         if (entry.key != key) { entry.key = key; entry.value = 0; }
         const int bonus = std::max(-512, std::min(512, error * std::min(depth, 8) * 2));
+        gravity16(entry.value, bonus);
+    }
+
+    inline int pieceCorrectionValue(U64 key) const {
+        const PawnCorrectionEntry& entry = pieceCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
+        return entry.key == key ? std::max(-48, std::min(48, (int)entry.value / 40)) : 0;
+    }
+
+    inline void updatePieceCorrection(U64 key, int error, int depth) {
+        PawnCorrectionEntry& entry = pieceCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
+        if (entry.key != key) { entry.key = key; entry.value = 0; }
+        const int bonus = std::max(-384, std::min(384, error * std::min(depth, 6)));
         gravity16(entry.value, bonus);
     }
 
@@ -1439,6 +1465,7 @@ struct Searcher {
         if (!inCheck) {
             staticEval = evaluate(pos);
             staticEval += pawnCorrectionValue(pawnStructureKey(pos));
+            staticEval += pieceCorrectionValue(piecePlacementKey(pos));
         }
         evalStack[ply] = staticEval;
         const bool improving = !inCheck && ply >= 2 && evalStack[ply - 2] != NO_EVAL && staticEval > evalStack[ply - 2];
@@ -1595,6 +1622,7 @@ struct Searcher {
         if (!inCheck && depth >= 2 && flag != TT_UPPER &&
             std::abs(bestScore) < MATE_IN_MAX && staticEval != NO_EVAL) {
             updatePawnCorrection(pawnStructureKey(pos), bestScore - staticEval, depth);
+            updatePieceCorrection(piecePlacementKey(pos), bestScore - staticEval, depth);
         }
         ttStore(transpositionKey(pos), bestMove, scoreToTT(bestScore, ply), std::min(depth, 127), flag);
         return bestScore;
@@ -1745,6 +1773,19 @@ static bool searchSuite() {
                                 correction.pawnCorrectionValue(pawnStructureKey(pawnC)) == 0;
     ok &= correctionGood;
     std::printf("%s pawn correction learns by matching pawn structure\n", correctionGood ? "OK  " : "FAIL");
+
+    const bool pieceKeyGood = pawnParsed && piecePlacementKey(pawnA) == piecePlacementKey(pawnC) &&
+                              piecePlacementKey(pawnA) != piecePlacementKey(pawnB);
+    ok &= pieceKeyGood;
+    std::printf("%s piece key ignores pawns and detects piece placement changes\n", pieceKeyGood ? "OK  " : "FAIL");
+
+    correction.clear();
+    if (pawnParsed) correction.updatePieceCorrection(piecePlacementKey(pawnA), 48, 4);
+    const bool pieceCorrectionGood = pawnParsed &&
+        correction.pieceCorrectionValue(piecePlacementKey(pawnC)) > 0 &&
+        correction.pieceCorrectionValue(piecePlacementKey(pawnB)) == 0;
+    ok &= pieceCorrectionGood;
+    std::printf("%s piece correction learns by matching piece placement\n", pieceCorrectionGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
