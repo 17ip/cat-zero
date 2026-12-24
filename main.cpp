@@ -1611,6 +1611,11 @@ struct Searcher {
             if (kingExposed(np, us)) continue;
             legal++;
 
+            // A proven mate-in-one is the highest possible score. Detect it
+            // before pruning or reductions so no heuristic can discard it.
+            if (isInCheck(np) && !hasLegalMove(np))
+                return MATE - (ply + 1);
+
             const int histScore =
                 quiet ? history[us][from][to] + (prevPc != NO_PIECE ? contHist[prevPc][prevTo][pc][to] : 0) : 0;
             const bool givesCheck = (quiet && legal > 1) ? isInCheck(np) : false;
@@ -1825,6 +1830,20 @@ static bool searchSuite() {
     ok &= horizonCheckGood;
     std::printf("%s checked king with legal evasions is not scored as mate\n",
                 horizonCheckGood ? "OK  " : "FAIL");
+
+    Position mateInOne;
+    const bool mateInOneParsed = setFen(mateInOne, "7k/8/5KQ1/8/8/8/8/8 w - - 0 1");
+    Searcher mateSearch;
+    mateSearch.clear();
+    mateSearch.keyCount = 1;
+    if (mateInOneParsed) mateSearch.keyStack[0] = mateInOne.key;
+    ttClear();
+    const int mateInOneScore = mateInOneParsed
+        ? mateSearch.negamax(mateInOne, 2, -INF, INF, 0, true) : 0;
+    const bool mateInOneGood = mateInOneParsed && mateInOneScore == MATE - 1;
+    ok &= mateInOneGood;
+    std::printf("%s mate-in-one is found before search pruning (score %d)\n",
+                mateInOneGood ? "OK  " : "FAIL", mateInOneScore);
 
     Position start;
     const bool startParsed = setFen(start, START_FEN);
