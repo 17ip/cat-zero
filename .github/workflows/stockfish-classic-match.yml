@@ -1,0 +1,52 @@
+name: CAT ZERO vs Stockfish Classical
+
+on:
+  push:
+    branches:
+      - experiment/cat-zero-vs-stockfish-classic
+  workflow_dispatch:
+
+jobs:
+  classical-match:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout CAT ZERO
+        uses: actions/checkout@v4
+
+      - name: Build CAT ZERO
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -Wall -Wextra -o cat-zero main.cpp
+
+      - name: Build Stockfish 15.1
+        run: |
+          git clone --depth 1 --branch sf_15.1 https://github.com/official-stockfish/Stockfish.git stockfish-src
+          make -C stockfish-src/src -j2 build ARCH=x86-64-modern
+          cp stockfish-src/src/stockfish ./stockfish-classic
+
+      - name: Build fastchess
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+
+      - name: Verify engines
+        run: |
+          ./fastchess --compliance ./cat-zero
+          ./fastchess --compliance ./stockfish-classic
+
+      - name: Play 100 paired games against Stockfish 15.1 Classical
+        run: |
+          ./fastchess -repeat -rounds 50 -concurrency 2 \
+            -engine cmd=./cat-zero name=CAT_ZERO \
+            -engine cmd=./stockfish-classic name=STOCKFISH_15_1_CLASSICAL option."Use NNUE"=false \
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
+            -pgnout file=cat_zero_vs_stockfish_15_1_classical.pgn
+
+      - name: Save match PGN
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-vs-stockfish-15-1-classical-pgn
+          path: cat_zero_vs_stockfish_15_1_classical.pgn
+          if-no-files-found: warn
