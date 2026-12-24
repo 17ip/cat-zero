@@ -1,0 +1,71 @@
+name: CAT ZERO Capture History ablation
+
+on:
+  push:
+    branches:
+      - dev/fen-parser-hardening
+  workflow_dispatch:
+
+jobs:
+  ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Build identical engines with Capture History on and off
+        run: |
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-cap-on -DCAT_ZERO_CAPTURE_HISTORY=1 main.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-cap-off -DCAT_ZERO_CAPTURE_HISTORY=0 main.cpp
+
+      - name: Run correctness suites on both variants
+        run: |
+          for engine in ./cat-cap-on ./cat-cap-off; do
+            echo "=== $engine: perft ==="
+            "$engine" perftsuite
+            echo "=== $engine: search ==="
+            "$engine" searchsuite
+            echo "=== $engine: evaluation symmetry ==="
+            "$engine" evalsym
+          done
+
+      - name: Check UCI compliance
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+          ./fastchess --compliance ./cat-cap-on
+          ./fastchess --compliance ./cat-cap-off
+
+      - name: Benchmark both variants
+        run: |
+          {
+            echo "=== Capture History ON ==="
+            ./cat-cap-on bench 10
+            echo "=== Capture History OFF ==="
+            ./cat-cap-off bench 10
+          } | tee capture-history-benchmark.txt
+
+      - name: Play 100 paired games (50 as each color)
+        run: |
+          ./fastchess -repeat -rounds 50 -concurrency 2 \
+            -engine cmd=./cat-cap-on name=CAPTURE_HISTORY_ON \
+            -engine cmd=./cat-cap-off name=CAPTURE_HISTORY_OFF \
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \
+            -pgnout file=capture_history_ablation.pgn \
+            2>&1 | tee capture-history-match.log
+
+      - name: Save ablation records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-capture-history-ablation
+          path: |
+            capture_history_ablation.pgn
+            capture-history-match.log
+            capture-history-benchmark.txt
+          if-no-files-found: warn
