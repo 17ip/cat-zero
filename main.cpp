@@ -1788,14 +1788,17 @@ static bool searchSuite() {
     Searcher horizon;
     horizon.clear();
     horizon.keyCount = 1;
-    if (pawnParsed) horizon.keyStack[0] = pawnA.key;
+    if (pawnParsed) {
+        horizon.keyStack[0] = pawnA.key;
+        horizon.updatePawnCorrection(pawnKeyA, 48, 4);
+    }
     horizon.pieceStack[MAX_PLY - 1] = NO_PIECE;
     const int horizonRaw = pawnParsed ? evaluate(pawnA) : 0;
     const int horizonExpected = pawnParsed ? horizon.correctedEval(pawnA) : 0;
     const int horizonScore = pawnParsed ? horizon.negamax(pawnA, 1, -INF, INF, MAX_PLY - 1, false) : 12345;
     const bool horizonCorrectionGood = pawnParsed && horizonExpected > horizonRaw && horizonScore == horizonExpected;
     ok &= horizonCorrectionGood;
-    std::printf("%s maximum-ply fallback uses corrected evaluation\\n", horizonCorrectionGood ? "OK  " : "FAIL");
+    std::printf("%s maximum-ply fallback uses corrected evaluation\n", horizonCorrectionGood ? "OK  " : "FAIL");
 
     const int rawCorrectionEval = pawnParsed ? evaluate(pawnA) : 0;
     correction.clear();
