@@ -14,7 +14,7 @@ on:
       nodes_per_position:
         description: "Stockfish nodes per position"
         required: true
-        default: "1200"
+        default: "3000"
 permissions:
   contents: read
   actions: read
@@ -48,79 +48,161 @@ jobs:
       - name: Analyze lost games
         env:
           ELO_LEVEL: ${{ matrix.elo }}
-          NODES: ${{ github.event.inputs.nodes_per_position || '1200' }}
+          NODES: ${{ github.event.inputs.nodes_per_position || '3000' }}
         run: |
           cat > analyze_losses.py <<'PY'
           import csv, glob, os, statistics
           import chess, chess.pgn, chess.engine
-          elo, nodes = os.environ["ELO_LEVEL"], int(os.environ["NODES"])
+
+          elo = os.environ["ELO_LEVEL"]
+          nodes = int(os.environ["NODES"])
           files = sorted(set(glob.glob("pgn/**/*.pgn", recursive=True) + glob.glob("pgn/*.pgn")))
-          if not files: raise SystemExit("No PGN found in downloaded artifact.")
+          if not files:
+              raise SystemExit("No PGN found in downloaded artifact.")
+
           engine = chess.engine.SimpleEngine.popen_uci("./stockfish")
           engine.configure({"Threads": 1, "Hash": 128})
           rows, lost_games, game_no = [], 0, 0
+          already_mated, mate_after_move = 0, 0
+          first_swings = 0
+
           try:
               for path in files:
                   with open(path, encoding="utf-8", errors="replace") as f:
                       while (game := chess.pgn.read_game(f)) is not None:
                           game_no += 1
                           h = game.headers
-                          white, black, result = h.get("White",""), h.get("Black",""), h.get("Result","*")
-                          if "cat" in white.lower() and "zero" in white.lower(): cat = chess.WHITE
-                          elif "cat" in black.lower() and "zero" in black.lower(): cat = chess.BLACK
-                          else: continue
-                          if not ((cat == chess.WHITE and result == "0-1") or (cat == chess.BLACK and result == "1-0")): continue
+                          white = h.get("White", "")
+                          black = h.get("Black", "")
+                          result = h.get("Result", "*")
+
+                          if "cat" in white.lower() and "zero" in white.lower():
+                              cat = chess.WHITE
+                          elif "cat" in black.lower() and "zero" in black.lower():
+                              cat = chess.BLACK
+                          else:
+                              continue
+
+                          cat_lost = ((cat == chess.WHITE and result == "0-1") or
+                                      (cat == chess.BLACK and result == "1-0"))
+                          if not cat_lost:
+                              continue
+
                           lost_games += 1
-                          board, cat_move_no, first_swing = game.board(), 0, False
+                          board = game.board()
+                          cat_move_no = 0
+                          first_swing_seen = False
+
                           for move in game.mainline_moves():
-                              if board.turn == cat:
-                                  cat_move_no += 1
-                                  fen = board.fen()
-                                  before = engine.analyse(board, chess.engine.Limit(nodes=nodes))
-                                  before_cp = before["score"].pov(cat).score(mate_score=100000)
-                                  best = before.get("pv", [None])[0]
-                                  best_san = board.san(best) if best else ""
-                                  played_san = board.san(move)
+                              if board.turn != cat:
                                   board.push(move)
-                                  after = engine.analyse(board, chess.engine.Limit(nodes=nodes))
-                                  after_cp = after["score"].pov(cat).score(mate_score=100000)
-                                  loss = before_cp - after_cp
-                                  phase = "opening" if board.ply() < 20 else ("middlegame" if board.ply() < 80 else "endgame")
-                                  swing = (not first_swing and loss >= 100)
-                                  first_swing = first_swing or swing
+                                  continue
+
+                              cat_move_no += 1
+                              fen_before = board.fen()
+                              played_san = board.san(move)
+                              before = engine.analyse(board, chess.engine.Limit(nodes=nodes))
+                              before_score = before["score"].pov(cat)
+
+                              # Do not convert mate scores into fake centipawns.
+                              if before_score.is_mate():
+                                  already_mated += 1
                                   rows.append({
-                                      "elo":elo, "game_no":game_no, "white":white, "black":black,
-                                      "cat_side":"White" if cat else "Black", "result":result,
-                                      "opening":h.get("Opening",""), "cat_move_no":cat_move_no,
-                                      "ply":board.ply(), "phase":phase, "fen_before":fen,
-                                      "played":played_san, "best":best_san, "eval_before_cp":before_cp,
-                                      "eval_after_cp":after_cp, "cp_loss":loss,
-                                      "severity":"blunder" if loss >= 200 else ("mistake" if loss >= 100 else ("inaccuracy" if loss >= 50 else "small/none")),
-                                      "first_swing_ge_100cp":swing, "nodes":nodes
+                                      "elo": elo, "game_no": game_no, "white": white, "black": black,
+                                      "cat_side": "White" if cat else "Black", "result": result,
+                                      "cat_move_no": cat_move_no, "ply": board.ply(),
+                                      "fen_before": fen_before, "played": played_san,
+                                      "best": "", "eval_before_cp": "", "eval_after_cp": "",
+                                      "cp_loss": "", "severity": "position_already_mate",
+                                      "first_swing_ge_100cp": False, "mate_status": str(before_score),
+                                      "nodes": nodes
                                   })
-                              else: board.push(move)
-          finally: engine.quit()
+                                  break
+
+                              before_cp = before_score.score()
+                              best = before.get("pv", [None])[0]
+                              best_san = board.san(best) if best else ""
+                              board.push(move)
+                              after = engine.analyse(board, chess.engine.Limit(nodes=nodes))
+                              after_score = after["score"].pov(cat)
+
+                              if after_score.is_mate():
+                                  mate_after_move += 1
+                                  first_swing = not first_swing_seen
+                                  first_swing_seen = True
+                                  first_swings += int(first_swing)
+                                  rows.append({
+                                      "elo": elo, "game_no": game_no, "white": white, "black": black,
+                                      "cat_side": "White" if cat else "Black", "result": result,
+                                      "cat_move_no": cat_move_no, "ply": board.ply(),
+                                      "fen_before": fen_before, "played": played_san,
+                                      "best": best_san, "eval_before_cp": before_cp,
+                                      "eval_after_cp": "", "cp_loss": "", "severity": "mate_after_move",
+                                      "first_swing_ge_100cp": first_swing,
+                                      "mate_status": str(after_score), "nodes": nodes
+                                  })
+                                  break
+
+                              after_cp = after_score.score()
+                              loss = before_cp - after_cp
+                              phase = "opening" if board.ply() < 20 else ("middlegame" if board.ply() < 80 else "endgame")
+                              swing = (not first_swing_seen and loss >= 100)
+                              if swing:
+                                  first_swings += 1
+                              first_swing_seen = first_swing_seen or swing
+
+                              rows.append({
+                                  "elo": elo, "game_no": game_no, "white": white, "black": black,
+                                  "cat_side": "White" if cat else "Black", "result": result,
+                                  "opening": h.get("Opening", ""), "cat_move_no": cat_move_no,
+                                  "ply": board.ply(), "phase": phase, "fen_before": fen_before,
+                                  "played": played_san, "best": best_san,
+                                  "eval_before_cp": before_cp, "eval_after_cp": after_cp,
+                                  "cp_loss": loss,
+                                  "severity": "blunder" if loss >= 200 else ("mistake" if loss >= 100 else ("inaccuracy" if loss >= 50 else "small/none")),
+                                  "first_swing_ge_100cp": swing, "mate_status": "",
+                                  "nodes": nodes
+                              })
+
+          finally:
+              engine.quit()
+
           csv_path = f"loss-analysis-{elo}.csv"
-          fields = list(rows[0]) if rows else ["elo","message"]
-          with open(csv_path,"w",newline="",encoding="utf-8") as f:
-              w=csv.DictWriter(f,fieldnames=fields); w.writeheader(); w.writerows(rows)
-          swings=[r for r in rows if r.get("first_swing_ge_100cp")]
-          blunders=[r for r in rows if r.get("cp_loss",0)>=200]
-          mistakes=[r for r in rows if 100<=r.get("cp_loss",0)<200]
-          inaccuracies=[r for r in rows if 50<=r.get("cp_loss",0)<100]
-          mean=statistics.mean([r["cp_loss"] for r in rows]) if rows else 0
-          with open(f"summary-{elo}.md","w",encoding="utf-8") as f:
-              f.write(f"# CAT ZERO loss analysis: Stockfish {elo}\n\n")
-              f.write(f"- Lost games: **{lost_games}**\n- CAT ZERO moves analyzed: **{len(rows)}**\n")
-              f.write(f"- First swings >=100 cp: **{len(swings)}**\n- Drops >=200 cp: **{len(blunders)}**\n")
-              f.write(f"- Drops 100-199 cp: **{len(mistakes)}**\n- Drops 50-99 cp: **{len(inaccuracies)}**\n")
-              f.write(f"- Mean signed score drop: **{mean:.1f} cp**\n\n")
-              f.write("| Game | Side | Move | Played | Best | Loss cp | Phase | Opening |\n|---:|---|---:|---|---|---:|---|---|\n")
+          fields = list(rows[0]) if rows else ["elo", "message"]
+          with open(csv_path, "w", newline="", encoding="utf-8") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(rows)
+
+          numeric = [r for r in rows if isinstance(r.get("cp_loss"), int)]
+          swings = [r for r in rows if r.get("first_swing_ge_100cp")]
+          blunders = [r for r in numeric if r["cp_loss"] >= 200]
+          mistakes = [r for r in numeric if 100 <= r["cp_loss"] < 200]
+          inaccuracies = [r for r in numeric if 50 <= r["cp_loss"] < 100]
+          mean = statistics.mean([r["cp_loss"] for r in numeric]) if numeric else 0
+          median = statistics.median([r["cp_loss"] for r in numeric]) if numeric else 0
+
+          with open(f"summary-{elo}.md", "w", encoding="utf-8") as f:
+              f.write(f"# CAT ZERO loss analysis: Stockfish {elo}\\n\\n")
+              f.write(f"- Lost games: **{lost_games}**\\n")
+              f.write(f"- CAT ZERO moves with numeric CP scores: **{len(numeric)}**\\n")
+              f.write(f"- Positions already scored as mate before CAT ZERO move: **{already_mated}**\\n")
+              f.write(f"- Moves that changed evaluation to mate: **{mate_after_move}**\\n")
+              f.write(f"- First CP swings >=100: **{first_swings}**\\n")
+              f.write(f"- Drops >=200 cp: **{len(blunders)}**\\n")
+              f.write(f"- Drops 100-199 cp: **{len(mistakes)}**\\n")
+              f.write(f"- Drops 50-99 cp: **{len(inaccuracies)}**\\n")
+              f.write(f"- Mean signed CP drop (numeric rows only): **{mean:.1f} cp**\\n")
+              f.write(f"- Median signed CP drop (numeric rows only): **{median:.1f} cp**\\n\\n")
+              f.write("| Game | Side | Move | Played | Best | Loss cp | Phase | Opening |\\n")
+              f.write("|---:|---|---:|---|---|---:|---|---|\\n")
               for r in swings:
-                  f.write(f"| {r['game_no']} | {r['cat_side']} | {r['cat_move_no']} | {r['played']} | {r['best']} | {r['cp_loss']} | {r['phase']} | {r['opening']} |\n")
-              f.write("\nScreening only: fixed-node scores can be noisy. Validate recurring/largest errors at higher depth before changing engine code.\n")
-          print(f"Analyzed {lost_games} losses and {len(rows)} CAT ZERO moves at {nodes} nodes/position.")
+                  f.write(f"| {r['game_no']} | {r['cat_side']} | {r['cat_move_no']} | {r['played']} | {r.get('best','')} | {r.get('cp_loss','')} | {r.get('phase','mate')} | {r.get('opening','')} |\\n")
+              f.write("\\nScreening only: fixed-node scores are noisy. A CP swing is not proof of a strategic cause; validate candidate positions at higher depth before changing engine code.\\n")
+
+          print(f"Analyzed {lost_games} lost games; {len(numeric)} numeric moves; {already_mated} already-mate positions; {mate_after_move} mate transitions.")
           PY
+          python -m py_compile analyze_losses.py
           python analyze_losses.py
       - name: Upload reports
         if: always()
