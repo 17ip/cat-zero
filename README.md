@@ -62,3 +62,17 @@ The candidate source that became 0.3.2 was compared against 0.3.1 in a paired SP
 The `experiment/stockfish-inspired-king-safety` branch adds a Stockfish-inspired king-danger model to the handcrafted evaluation. It considers weak squares in the king zone, multiply-attacked squares, and the concentration of enemy attackers. This is an experimental port of evaluation concepts, not copied Stockfish source code.
 
 The change passes the CI build, perft, search, evaluation-symmetry, and UCI regression suites. Playing-strength impact is not yet established; the branch includes a paired 200-game ablation workflow against the `dev/fen-parser-hardening` baseline.
+
+
+## King shelter refinement experiment
+
+Branch: `experiment/king-shelter-refinement`.
+
+This experiment starts from the Stockfish-inspired king-safety candidate and refines the middlegame pawn-shelter score:
+- missing shelter pawns carry a slightly smaller penalty;
+- distant shelter pawns are penalized by their distance from the king;
+- enemy pawns directly attacking a shelter pawn add a capped, modest penalty.
+
+The new term is intentionally static and conservative. It does not replace tactical search or claim that a challenged pawn is necessarily lost. The dedicated A/B workflow compares this branch against `experiment/stockfish-inspired-king-safety` over 200 paired games at 3+0.1, Hash 16, one thread.
+
+Status: experimental. Do not merge based on build success alone; inspect the paired-game score and PGN first.
