@@ -1272,6 +1272,11 @@ struct Searcher {
         std::memset(killers, 0, sizeof(killers));
     }
 
+    inline int correctedEval(const Position& pos) const {
+        return evaluate(pos) + pawnCorrectionValue(pawnStructureKey(pos)) +
+               pieceCorrectionValue(piecePlacementKey(pos));
+    }
+
     inline int pawnCorrectionValue(U64 key) const {
         const PawnCorrectionEntry& entry = pawnCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
         return entry.key == key ? std::max(-64, std::min(64, (int)entry.value / 32)) : 0;
@@ -1372,7 +1377,7 @@ struct Searcher {
         if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
         if (ply >= MAX_PLY - 1) {
             if (!hasLegalMove(pos)) return inCheck ? -MATE + ply : 0;
-            return evaluate(pos);
+            return correctedEval(pos);
         }
 
         const bool pvNodeQ = (beta - alpha) > 1;
@@ -1389,7 +1394,7 @@ struct Searcher {
         const int origAlphaQ = alpha;
         int best = -INF, standPat = 0;
         if (!inCheck) {
-            standPat = best = evaluate(pos);
+            standPat = best = correctedEval(pos);
             if (best >= beta) return hasLegalMove(pos) ? best : 0;
             if (best > alpha) alpha = best;
         }
@@ -1463,9 +1468,7 @@ struct Searcher {
 
         int staticEval = NO_EVAL;
         if (!inCheck) {
-            staticEval = evaluate(pos);
-            staticEval += pawnCorrectionValue(pawnStructureKey(pos));
-            staticEval += pieceCorrectionValue(piecePlacementKey(pos));
+            staticEval = correctedEval(pos);
         }
         evalStack[ply] = staticEval;
         const bool improving = !inCheck && ply >= 2 && evalStack[ply - 2] != NO_EVAL && staticEval > evalStack[ply - 2];
@@ -1779,6 +1782,13 @@ static bool searchSuite() {
                               piecePlacementKey(pawnA) != piecePlacementKey(pawnB);
     ok &= pieceKeyGood;
     std::printf("%s piece key ignores pawns and detects piece placement changes\n", pieceKeyGood ? "OK  " : "FAIL");
+
+    const int rawCorrectionEval = pawnParsed ? evaluate(pawnA) : 0;
+    correction.clear();
+    if (pawnParsed) correction.updatePawnCorrection(pawnKeyA, 48, 4);
+    const bool correctedEvalGood = pawnParsed && correction.correctedEval(pawnA) > rawCorrectionEval;
+    ok &= correctedEvalGood;
+    std::printf("%s corrected evaluation combines learned pawn and piece terms\\n", correctedEvalGood ? "OK  " : "FAIL");
 
     correction.clear();
     if (pawnParsed) correction.updatePieceCorrection(piecePlacementKey(pawnA), 48, 4);
