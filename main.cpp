@@ -1708,7 +1708,9 @@ struct Searcher {
             pickMove(ml, i);
             const Move m = ml.moves[i];
             const int from = mFrom(m), to = mTo(m), pc = pos.board[from];
-            const bool isCap = pos.board[to] != NO_PIECE || (mFlags(m) & F_EP);
+            const int capturedType = (mFlags(m) & F_EP) ? PAWN :
+                                     (pos.board[to] != NO_PIECE ? typeOf(pos.board[to]) : NO_TYPE);
+            const bool isCap = capturedType != NO_TYPE;
             const bool quiet = !isCap && !mPromo(m);
             if (skipQuiets && quiet) continue;
 
@@ -1798,8 +1800,7 @@ struct Searcher {
                             }
 #if CAT_ZERO_CAPTURE_HISTORY
                         } else if (isCap) {
-                            const int victim = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[to]);
-                            gravity16(captureHist[pc][to][victim], bonus);
+                            gravity16(captureHist[pc][to][capturedType], bonus);
                             for (int j = 0; j < nCaptures; j++) {
                                 const Move q = captures[j];
                                 const int qt = mTo(q), qpc = capturePieces[j], qv = captureVictims[j];
@@ -1819,7 +1820,7 @@ struct Searcher {
             else if (isCap && nCaptures < 64) {
                 captures[nCaptures] = m;
                 capturePieces[nCaptures] = pc;
-                captureVictims[nCaptures] = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[to]);
+                captureVictims[nCaptures] = capturedType;
                 ++nCaptures;
             }
 #endif
