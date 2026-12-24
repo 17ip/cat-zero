@@ -1448,7 +1448,7 @@ struct Searcher {
             if (pos.halfmove >= 100)  // fifty-move rule, but a checkmate on that very move still wins
                 return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
             if (isRepetition(pos, ply)) return 0;
-            if (ply >= MAX_PLY - 1) return inCheck ? 0 : evaluate(pos);
+            if (ply >= MAX_PLY - 1) return inCheck ? 0 : correctedEval(pos);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
             if (alpha >= beta) return alpha;
@@ -1782,6 +1782,20 @@ static bool searchSuite() {
                               piecePlacementKey(pawnA) != piecePlacementKey(pawnB);
     ok &= pieceKeyGood;
     std::printf("%s piece key ignores pawns and detects piece placement changes\n", pieceKeyGood ? "OK  " : "FAIL");
+
+    correction.clear();
+    if (pawnParsed) correction.updatePawnCorrection(pawnKeyA, 48, 4);
+    Searcher horizon;
+    horizon.clear();
+    horizon.keyCount = 1;
+    if (pawnParsed) horizon.keyStack[0] = pawnA.key;
+    horizon.pieceStack[MAX_PLY - 1] = NO_PIECE;
+    const int horizonRaw = pawnParsed ? evaluate(pawnA) : 0;
+    const int horizonExpected = pawnParsed ? horizon.correctedEval(pawnA) : 0;
+    const int horizonScore = pawnParsed ? horizon.negamax(pawnA, 1, -INF, INF, MAX_PLY - 1, false) : 12345;
+    const bool horizonCorrectionGood = pawnParsed && horizonExpected > horizonRaw && horizonScore == horizonExpected;
+    ok &= horizonCorrectionGood;
+    std::printf("%s maximum-ply fallback uses corrected evaluation\\n", horizonCorrectionGood ? "OK  " : "FAIL");
 
     const int rawCorrectionEval = pawnParsed ? evaluate(pawnA) : 0;
     correction.clear();
