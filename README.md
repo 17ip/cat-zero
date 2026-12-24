@@ -62,3 +62,8 @@ The candidate source that became 0.3.2 was compared against 0.3.1 in a paired SP
 The `experiment/stockfish-inspired-king-safety` branch adds a Stockfish-inspired king-danger model to the handcrafted evaluation. It considers weak squares in the king zone, multiply-attacked squares, and the concentration of enemy attackers. This is an experimental port of evaluation concepts, not copied Stockfish source code.
 
 The change passes the CI build, perft, search, evaluation-symmetry, and UCI regression suites. Playing-strength impact is not yet established; the branch includes a paired 200-game ablation workflow against the `dev/fen-parser-hardening` baseline.
+
+
+### King-safety follow-up: pawn pressure
+
+The `experiment/king-safety-pawn-pressure` branch extends the experimental king-danger model so individual pawns attacking the enemy king zone contribute to attacker count, attacked squares, and double-attack pressure. A regression test checks that a two-pawn storm is counted separately from a quiet king zone. This remains experimental until the CI suite and paired playing-strength test complete; no Elo gain is claimed.
