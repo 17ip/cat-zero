@@ -1621,8 +1621,9 @@ struct Searcher {
         // Learn only from completed, non-mate searches with a useful lower/exact bound.
         if (!inCheck && depth >= 2 && flag != TT_UPPER &&
             std::abs(bestScore) < MATE_IN_MAX && staticEval != NO_EVAL) {
-            updatePawnCorrection(pawnStructureKey(pos), bestScore - staticEval, depth);
-            updatePieceCorrection(piecePlacementKey(pos), bestScore - staticEval, depth);
+            const int correctionError = (bestScore - staticEval) / 2;
+            updatePawnCorrection(pawnStructureKey(pos), correctionError, depth);
+            updatePieceCorrection(piecePlacementKey(pos), correctionError, depth);
         }
         ttStore(transpositionKey(pos), bestMove, scoreToTT(bestScore, ply), std::min(depth, 127), flag);
         return bestScore;
