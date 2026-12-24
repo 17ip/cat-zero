@@ -1,7 +1,7 @@
 // =============================================================================
 //  CAT ZERO - UCI chess engine written from scratch (v0.3.3)
 //
-//  - Bitboards, copy-make, fully legal move generation (verified with perft)
+//  - Bitboards, Make/Undo, fully legal move generation (verified with perft)
 //  - Negamax / PVS alpha-beta, iterative deepening, aspiration windows
 //  - Transposition table, null-move pruning, LMR, reverse futility pruning,
 //    killer moves and history heuristic
@@ -569,6 +569,8 @@ struct UndoState {
 // Applies a pseudo-legal move. The caller must check legality afterwards
 // (own king not attacked) with kingExposed().
 static void doMove(Position& p, Move m, UndoState& undo) {
+    // UndoState may be reused by callers; never let capture data leak into a later move.
+    undo = UndoState{};
     undo.oldCastle = p.castle;
     undo.oldEp = p.ep;
     undo.oldHalfmove = p.halfmove;
@@ -850,6 +852,81 @@ static bool perftSuite() {
         ok &= roundTripOk;
         std::printf("%s Make/Undo exact round-trip (%d moves across special-move positions)\\n",
                     roundTripOk ? "OK  " : "FAIL", testedMoves);
+    }
+    {
+        // Regression: reusing one UndoState after a capture must not replay stale capture data.
+        Position capturePos, quietPos;
+        const bool parsed = setFen(capturePos, "4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1") &&
+                            setFen(quietPos, START_FEN);
+        const Position captureOriginal = capturePos;
+        const Position quietOriginal = quietPos;
+        const Move capture = parsed ? parseMove(capturePos, "e4d5") : 0;
+        const Move quiet = parsed ? parseMove(quietPos, "e2e4") : 0;
+        UndoState reused;
+        bool reuseOk = parsed && capture && quiet;
+        if (reuseOk) {
+            doMove(capturePos, capture, reused);
+            undoMove(capturePos, capture, reused);
+            doMove(quietPos, quiet, reused);
+            undoMove(quietPos, quiet, reused);
+            reuseOk = samePosition(capturePos, captureOriginal) &&
+                      samePosition(quietPos, quietOriginal);
+        }
+        ok &= reuseOk;
+        std::printf("%s reused UndoState clears stale capture data\\n", reuseOk ? "OK  " : "FAIL");
+    }
+    {
+        // Nested deterministic random playouts exercise long Make/Undo stacks.
+        auto consistent = [](const Position& p) {
+            U64 bb[12] = {}, occ[2] = {};
+            for (int sq = 0; sq < 64; ++sq) {
+                const int pc = p.board[sq];
+                if (pc == NO_PIECE) continue;
+                if (pc < 0 || pc >= 12) return false;
+                bb[pc] |= bit(sq);
+                occ[pc / 6] |= bit(sq);
+            }
+            for (int pc = 0; pc < 12; ++pc) if (bb[pc] != p.bb[pc]) return false;
+            for (int c = 0; c < 2; ++c) if (occ[c] != p.occ[c]) return false;
+            return p.key == computeKey(p);
+        };
+        U64 randomState = 0xD1B54A32D192ED03ULL;
+        auto nextRandom = [&]() {
+            randomState ^= randomState >> 12;
+            randomState ^= randomState << 25;
+            randomState ^= randomState >> 27;
+            return randomState * 0x2545F4914F6CDD1DULL;
+        };
+        bool stressOk = true;
+        int testedPlies = 0;
+        for (int trial = 0; trial < 32 && stressOk; ++trial) {
+            Position p;
+            if (!setFen(p, START_FEN)) { stressOk = false; break; }
+            const Position original = p;
+            Move moves[96];
+            UndoState undos[96];
+            int plies = 0;
+            while (plies < 96) {
+                MoveList legal;
+                genLegal(p, legal);
+                if (!legal.count) break;
+                const Move m = legal.moves[nextRandom() % legal.count];
+                moves[plies] = m;
+                doMove(p, m, undos[plies]);
+                ++plies;
+                ++testedPlies;
+                if (!consistent(p)) { stressOk = false; break; }
+            }
+            while (plies > 0) {
+                --plies;
+                undoMove(p, moves[plies], undos[plies]);
+                if (!consistent(p)) stressOk = false;
+            }
+            if (!samePosition(p, original)) stressOk = false;
+        }
+        ok &= stressOk;
+        std::printf("%s nested random Make/Undo stress (%d plies)\\n",
+                    stressOk ? "OK  " : "FAIL", testedPlies);
     }
     for (const PerftCase& c : PERFT_CASES) {
         Position p;
