@@ -55,3 +55,10 @@ The candidate source that became 0.3.2 was compared against 0.3.1 in a paired SP
 - NNUE evaluation trained from self-play data.
 - Continued SPRT strength testing for future changes.
 - Optional WebAssembly build for browser play.
+
+
+## Experimental king-safety evaluation
+
+The `experiment/stockfish-inspired-king-safety` branch adds a Stockfish-inspired king-danger model to the handcrafted evaluation. It considers weak squares in the king zone, multiply-attacked squares, and the concentration of enemy attackers. This is an experimental port of evaluation concepts, not copied Stockfish source code.
+
+The change passes the CI build, perft, search, evaluation-symmetry, and UCI regression suites. Playing-strength impact is not yet established; the branch includes a paired 200-game ablation workflow against the `dev/fen-parser-hardening` baseline.
