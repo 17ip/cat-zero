@@ -183,22 +183,22 @@ jobs:
           median = statistics.median([r["cp_loss"] for r in numeric]) if numeric else 0
 
           with open(f"summary-{elo}.md", "w", encoding="utf-8") as f:
-              f.write(f"# CAT ZERO loss analysis: Stockfish {elo}\\n\\n")
-              f.write(f"- Lost games: **{lost_games}**\\n")
-              f.write(f"- CAT ZERO moves with numeric CP scores: **{len(numeric)}**\\n")
-              f.write(f"- Positions already scored as mate before CAT ZERO move: **{already_mated}**\\n")
-              f.write(f"- Moves that changed evaluation to mate: **{mate_after_move}**\\n")
-              f.write(f"- First CP swings >=100: **{first_swings}**\\n")
-              f.write(f"- Drops >=200 cp: **{len(blunders)}**\\n")
-              f.write(f"- Drops 100-199 cp: **{len(mistakes)}**\\n")
-              f.write(f"- Drops 50-99 cp: **{len(inaccuracies)}**\\n")
-              f.write(f"- Mean signed CP drop (numeric rows only): **{mean:.1f} cp**\\n")
-              f.write(f"- Median signed CP drop (numeric rows only): **{median:.1f} cp**\\n\\n")
-              f.write("| Game | Side | Move | Played | Best | Loss cp | Phase | Opening |\\n")
-              f.write("|---:|---|---:|---|---|---:|---|---|\\n")
+              f.write(f"# CAT ZERO loss analysis: Stockfish {elo}\n\n")
+              f.write(f"- Lost games: **{lost_games}**\n")
+              f.write(f"- CAT ZERO moves with numeric CP scores: **{len(numeric)}**\n")
+              f.write(f"- Positions already scored as mate before CAT ZERO move: **{already_mated}**\n")
+              f.write(f"- Moves that changed evaluation to mate: **{mate_after_move}**\n")
+              f.write(f"- First CP swings >=100: **{first_swings}**\n")
+              f.write(f"- Drops >=200 cp: **{len(blunders)}**\n")
+              f.write(f"- Drops 100-199 cp: **{len(mistakes)}**\n")
+              f.write(f"- Drops 50-99 cp: **{len(inaccuracies)}**\n")
+              f.write(f"- Mean signed CP drop (numeric rows only): **{mean:.1f} cp**\n")
+              f.write(f"- Median signed CP drop (numeric rows only): **{median:.1f} cp**\n\n")
+              f.write("| Game | Side | Move | Played | Best | Loss cp | Phase | Opening |\n")
+              f.write("|---:|---|---:|---|---|---:|---|---|\n")
               for r in swings:
-                  f.write(f"| {r['game_no']} | {r['cat_side']} | {r['cat_move_no']} | {r['played']} | {r.get('best','')} | {r.get('cp_loss','')} | {r.get('phase','mate')} | {r.get('opening','')} |\\n")
-              f.write("\\nScreening only: fixed-node scores are noisy. A CP swing is not proof of a strategic cause; validate candidate positions at higher depth before changing engine code.\\n")
+                  f.write(f"| {r['game_no']} | {r['cat_side']} | {r['cat_move_no']} | {r['played']} | {r.get('best','')} | {r.get('cp_loss','')} | {r.get('phase','mate')} | {r.get('opening','')} |\n")
+              f.write("\nScreening only: fixed-node scores are noisy. A CP swing is not proof of a strategic cause; validate candidate positions at higher depth before changing engine code.\n")
 
           print(f"Analyzed {lost_games} lost games; {len(numeric)} numeric moves; {already_mated} already-mate positions; {mate_after_move} mate transitions.")
           PY
