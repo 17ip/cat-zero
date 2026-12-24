@@ -1107,7 +1107,8 @@ static int evaluate(const Position& p) {
         U64 pawnRingAttacks = 0;
         const int pawnRingAttackers = kingRingPawnAttacks(p, c, pawnRingAttacks);
         if (pawnRingAttackers) {
-            atkCount[c] += pawnRingAttackers;
+            // Pawn pressure contributes coverage, but does not satisfy the
+            // minimum count of attacking pieces by itself.
             kingRingDoubleAttacks[c] |= kingRingAttacks[c] & pawnRingAttacks;
             kingRingAttacks[c] |= pawnRingAttacks;
         }
