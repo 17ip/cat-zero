@@ -1,0 +1,44 @@
+name: Null Move Verification Ablation
+
+on:
+  push:
+    branches: [experiment/null-move-ablation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paired-match:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build verification-enabled engine
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-zero-on main.cpp
+
+      - name: Build verification-disabled control
+        run: g++ -O3 -std=c++17 -pthread -mpopcnt -DCAT_ZERO_DISABLE_NULL_VERIFY -o cat-zero-off main.cpp
+
+      - name: Install match harness
+        run: python3 -m pip install --user python-chess
+
+      - name: Run 100 paired games with color swap
+        run: |
+          python3 tests/null_move_ablation.py \
+            --on ./cat-zero-on \
+            --off ./cat-zero-off \
+            --pairs 100 \
+            --movetime 0.10 \
+            --max-plies 160
+
+      - name: Upload match records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: null-move-ablation-results
+          path: |
+            null-move-ablation.pgn
+            null-move-ablation.json
+          if-no-files-found: warn
