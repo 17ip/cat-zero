@@ -1,0 +1,52 @@
+name: King shelter refinement A/B
+
+on:
+  push:
+    branches:
+      - experiment/king-shelter-refinement
+  workflow_dispatch:
+
+jobs:
+  king-shelter-ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build baseline and candidate
+        run: |
+          git fetch origin experiment/stockfish-inspired-king-safety
+          git show origin/experiment/stockfish-inspired-king-safety:main.cpp > baseline.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-baseline baseline.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-shelter main.cpp
+
+      - name: Build fastchess
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+
+      - name: Check UCI compliance
+        run: |
+          ./fastchess --compliance ./cat-baseline
+          ./fastchess --compliance ./cat-shelter
+
+      - name: Play 200 paired games
+        run: |
+          ./fastchess -repeat -rounds 100 -concurrency 4 \\
+            -engine cmd=./cat-baseline name=CAT_KING_SAFETY_BASE \\
+            -engine cmd=./cat-shelter name=CAT_KING_SHELTER \\
+            -each tc=3+0.1 option.Hash=16 option.Threads=1 \\
+            -pgnout file=king-shelter-refinement.pgn
+
+      - name: Save PGN
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-king-shelter-refinement-pgn
+          path: king-shelter-refinement.pgn
+          if-no-files-found: warn
