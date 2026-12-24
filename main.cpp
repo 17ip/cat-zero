@@ -555,9 +555,25 @@ static void genMoves(const Position& p, MoveList& ml, bool capsOnly) {
     }
 }
 
+// Undo data stores every non-reconstructible field plus the exact Zobrist key.
+struct UndoState {
+    int capturedPiece = NO_PIECE;
+    int capturedSquare = -1;
+    int oldCastle = 0;
+    int oldEp = -1;
+    int oldHalfmove = 0;
+    int oldFullmove = 1;
+    U64 oldKey = 0;
+};
+
 // Applies a pseudo-legal move. The caller must check legality afterwards
 // (own king not attacked) with kingExposed().
-static void makeMove(Position& p, Move m) {
+static void doMove(Position& p, Move m, UndoState& undo) {
+    undo.oldCastle = p.castle;
+    undo.oldEp = p.ep;
+    undo.oldHalfmove = p.halfmove;
+    undo.oldFullmove = p.fullmove;
+    undo.oldKey = p.key;
     const int us = p.side, them = us ^ 1;
     const int from = mFrom(m), to = mTo(m), promo = mPromo(m), flags = mFlags(m);
     const int pc = p.board[from];
@@ -566,12 +582,18 @@ static void makeMove(Position& p, Move m) {
     p.ep = -1;
     p.halfmove++;
     if (p.board[to] != NO_PIECE) {
+        undo.capturedPiece = p.board[to];
+        undo.capturedSquare = to;
         removePiece(p, to);
         p.halfmove = 0;
     }
     if (typeOf(pc) == PAWN) p.halfmove = 0;
     movePiece(p, from, to);
-    if (flags & F_EP) removePiece(p, to + (us == WHITE ? -8 : 8));
+    if (flags & F_EP) {
+        undo.capturedSquare = to + (us == WHITE ? -8 : 8);
+        undo.capturedPiece = p.board[undo.capturedSquare];
+        removePiece(p, undo.capturedSquare);
+    }
     if (promo) {
         removePiece(p, to);
         putPiece(p, us * 6 + promo, to);
@@ -596,6 +618,49 @@ static void makeMove(Position& p, Move m) {
     if (us == BLACK) p.fullmove++;
 }
 
+static void undoMove(Position& p, Move m, const UndoState& undo) {
+    const int us = p.side ^ 1;
+    const int from = mFrom(m), to = mTo(m), promo = mPromo(m), flags = mFlags(m);
+
+    if (flags & F_CASTLE) {
+        if (to == 6) movePiece(p, 5, 7);
+        else if (to == 2) movePiece(p, 3, 0);
+        else if (to == 62) movePiece(p, 61, 63);
+        else if (to == 58) movePiece(p, 59, 56);
+    }
+    if (promo) {
+        removePiece(p, to);
+        putPiece(p, us * 6 + PAWN, from);
+    } else {
+        movePiece(p, to, from);
+    }
+    if (undo.capturedPiece != NO_PIECE)
+        putPiece(p, undo.capturedPiece, undo.capturedSquare);
+
+    p.side = us;
+    p.castle = undo.oldCastle;
+    p.ep = undo.oldEp;
+    p.halfmove = undo.oldHalfmove;
+    p.fullmove = undo.oldFullmove;
+    p.key = undo.oldKey;
+}
+
+struct ScopedMove {
+    Position& pos;
+    Move move;
+    UndoState undo;
+    ScopedMove(Position& p, Move m) : pos(p), move(m) { doMove(pos, move, undo); }
+    ~ScopedMove() { undoMove(pos, move, undo); }
+    ScopedMove(const ScopedMove&) = delete;
+    ScopedMove& operator=(const ScopedMove&) = delete;
+};
+
+// Compatibility helper for replay/setup paths that do not need a later undo.
+static void makeMove(Position& p, Move m) {
+    UndoState ignored;
+    doMove(p, m, ignored);
+}
+
 static inline bool kingExposed(const Position& p, int mover) {
     return attackedBy(p, kingSq(p, mover), mover ^ 1, occAll(p));
 }
@@ -610,28 +675,28 @@ static void makeNull(Position& p) {
     // Null moves are search artifacts, not real moves: do not advance the fifty-move clock.
 }
 
-static void genLegal(const Position& p, MoveList& out) {
+static void genLegal(Position& p, MoveList& out) {
     MoveList ml;
     genMoves(p, ml, false);
+    const int mover = p.side;
     for (int i = 0; i < ml.count; i++) {
-        Position np = p;
-        makeMove(np, ml.moves[i]);
-        if (!kingExposed(np, p.side)) out.add(ml.moves[i]);
+        ScopedMove made(p, ml.moves[i]);
+        if (!kingExposed(p, mover)) out.add(ml.moves[i]);
     }
 }
 
-static bool hasLegalMove(const Position& p) {
+static bool hasLegalMove(Position& p) {
     MoveList ml;
     genMoves(p, ml, false);
+    const int mover = p.side;
     for (int i = 0; i < ml.count; i++) {
-        Position np = p;
-        makeMove(np, ml.moves[i]);
-        if (!kingExposed(np, p.side)) return true;
+        ScopedMove made(p, ml.moves[i]);
+        if (!kingExposed(p, mover)) return true;
     }
     return false;
 }
 
-static Move parseMove(const Position& p, const std::string& str) {
+static Move parseMove(Position& p, const std::string& str) {
     MoveList ml;
     genLegal(p, ml);
     for (int i = 0; i < ml.count; i++)
@@ -642,15 +707,15 @@ static Move parseMove(const Position& p, const std::string& str) {
 // ----------------------------------------------------------------------------
 //  Perft
 // ----------------------------------------------------------------------------
-static U64 perft(const Position& p, int depth) {
+static U64 perft(Position& p, int depth) {
     MoveList ml;
     genMoves(p, ml, false);
     U64 n = 0;
+    const int mover = p.side;
     for (int i = 0; i < ml.count; i++) {
-        Position np = p;
-        makeMove(np, ml.moves[i]);
-        if (kingExposed(np, p.side)) continue;
-        n += depth == 1 ? 1 : perft(np, depth - 1);
+        ScopedMove made(p, ml.moves[i]);
+        if (kingExposed(p, mover)) continue;
+        n += depth == 1 ? 1 : perft(p, depth - 1);
     }
     return n;
 }
@@ -1473,6 +1538,7 @@ struct Searcher {
         if (abortSearch.load(std::memory_order_relaxed)) return 0;
         countNode();
         const bool inCheck = isInCheck(pos);
+        const int mover = pos.side;
         if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
         if (ply >= MAX_PLY - 1) {
             // At the hard horizon, never use stand-pat while in check.
@@ -1484,9 +1550,9 @@ struct Searcher {
             int bestEvasion = -INF;
             int legalEvasions = 0;
             for (int i = 0; i < evasions.count; ++i) {
-                Position child = pos;
-                makeMove(child, evasions.moves[i]);
-                if (kingExposed(child, pos.side)) continue;
+                ScopedMove made(pos, evasions.moves[i]);
+                Position& child = pos;
+                if (kingExposed(child, mover)) continue;
                 ++legalEvasions;
 
                 const bool childInCheck = isInCheck(child);
@@ -1535,9 +1601,9 @@ struct Searcher {
                 if (standPat + SEE_VAL[victim] + 200 < alpha) continue;  // delta pruning
                 if (!seeGE(pos, m, 0)) continue;                          // losing capture
             }
-            Position np = pos;
-            makeMove(np, m);
-            if (kingExposed(np, pos.side)) continue;
+            ScopedMove made(pos, m);
+            Position& np = pos;
+            if (kingExposed(np, mover)) continue;
             legal++;
             const int score = -qsearch(np, -beta, -alpha, ply + 1);
             if (abortSearch.load(std::memory_order_relaxed)) return 0;
@@ -1644,8 +1710,8 @@ struct Searcher {
             const bool quiet = !isCap && !mPromo(m);
             if (skipQuiets && quiet) continue;
 
-            Position np = pos;
-            makeMove(np, m);
+            ScopedMove made(pos, m);
+            Position& np = pos;
             if (kingExposed(np, us)) continue;
             legal++;
 
@@ -2059,7 +2125,8 @@ static Move runSearch(const Position& root, const Limits& lim) {
     }
 
     MoveList legalMoves;
-    genLegal(root, legalMoves);
+    Position rootPosition = root;
+    genLegal(rootPosition, legalMoves);
     if (legalMoves.count == 0) return 0;
     Move best = legalMoves.moves[0];
     if (legalMoves.count == 1 && softMs > 0) return best;  // forced move
