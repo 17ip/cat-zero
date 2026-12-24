@@ -1437,8 +1437,33 @@ struct Searcher {
         const bool inCheck = isInCheck(pos);
         if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
         if (ply >= MAX_PLY - 1) {
-            if (!hasLegalMove(pos)) return inCheck ? -MATE + ply : 0;
-            return correctedEval(pos);
+            // At the hard horizon, never use stand-pat while in check.
+            // Search every legal evasion one ply and score terminal child positions exactly.
+            if (!inCheck) return hasLegalMove(pos) ? correctedEval(pos) : 0;
+
+            MoveList evasions;
+            genMoves(pos, evasions, false);
+            int bestEvasion = -INF;
+            int legalEvasions = 0;
+            for (int i = 0; i < evasions.count; ++i) {
+                Position child = pos;
+                makeMove(child, evasions.moves[i]);
+                if (kingExposed(child, pos.side)) continue;
+                ++legalEvasions;
+
+                const bool childInCheck = isInCheck(child);
+                if (!hasLegalMove(child)) {
+                    const int score = childInCheck ? MATE - (ply + 1) : 0;
+                    bestEvasion = std::max(bestEvasion, score);
+                } else if (childInCheck) {
+                    // A checking evasion needs another search ply; use a neutral
+                    // horizon score rather than evaluating a checked king statically.
+                    bestEvasion = std::max(bestEvasion, 0);
+                } else {
+                    bestEvasion = std::max(bestEvasion, -correctedEval(child));
+                }
+            }
+            return legalEvasions ? bestEvasion : -MATE + ply;
         }
 
         const bool pvNodeQ = (beta - alpha) > 1;
@@ -1509,7 +1534,7 @@ struct Searcher {
             if (pos.halfmove >= 100)  // fifty-move rule, but a checkmate on that very move still wins
                 return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
             if (isRepetition(pos, ply)) return 0;
-            if (ply >= MAX_PLY - 1) return inCheck ? 0 : correctedEval(pos);
+            if (ply >= MAX_PLY - 1) return qsearch(pos, alpha, beta, ply);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
             if (alpha >= beta) return alpha;
