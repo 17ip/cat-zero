@@ -1051,6 +1051,33 @@ static int rookBehindPassedPawnBonus(const Position& p, int color, int rookSq) {
     return 0;
 }
 
+static int bishopKnightCornerBonus(const Position& p, int attacker) {
+    const int defender = attacker ^ 1;
+    const U64 bishops = p.bb[attacker * 6 + BISHOP];
+    const U64 knights = p.bb[attacker * 6 + KNIGHT];
+
+    // The corner-driving term is specific to the pure K+B+N vs K ending.
+    // Do not distort positions containing pawns or other material.
+    if (p.bb[attacker * 6 + PAWN] || p.bb[defender * 6 + PAWN] ||
+        popcnt(bishops) != 1 || popcnt(knights) != 1 ||
+        p.bb[attacker * 6 + ROOK] || p.bb[attacker * 6 + QUEEN] ||
+        p.occ[defender] != p.bb[defender * 6 + KING])
+        return 0;
+
+    const bool bishopLight = (bishops & LIGHT_SQ) != 0;
+    const int corners[4] = {0, 7, 56, 63};  // a1, h1, a8, h8
+    const int defenderKing = kingSq(p, defender);
+    int nearestCorrectCorner = 7;
+    for (int corner : corners) {
+        const bool cornerLight = (bit(corner) & LIGHT_SQ) != 0;
+        if (cornerLight == bishopLight)
+            nearestCorrectCorner = std::min(nearestCorrectCorner, (int)DIST[defenderKing][corner]);
+    }
+
+    // Up to 112 cp for reaching a mating corner; this is a guide, not a tablebase score.
+    return 16 * (7 - nearestCorrectCorner);
+}
+
 static int evaluate(const Position& p) {
     const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
@@ -1220,6 +1247,7 @@ static int evaluate(const Position& p) {
             int manhattan = std::abs((ksq >> 3) - (eksq >> 3)) + std::abs((ksq & 7) - (eksq & 7));
             eg[c] += 10 * centerDist(eksq) + 4 * (14 - manhattan);
         }
+        eg[c] += bishopKnightCornerBonus(p, c);
     }
 
     int egScale = 64;  // opposite-coloured bishops (with pawns only) are drawish
@@ -2260,6 +2288,17 @@ static bool searchSuite() {
         rookBehindPassedPawnBonus(rookAhead, WHITE, 52) == 0;
     ok &= rookEndgameGood;
     std::printf("%s rook-behind-passed-pawn feature detects only the rook behind\n", rookEndgameGood ? "OK  " : "FAIL");
+
+    Position kbnkCorrectCorner, kbnkWrongCorner;
+    const bool kbnkParsed =
+        setFen(kbnkCorrectCorner, "7k/8/8/8/3K4/1N6/8/2B5 w - - 0 1") &&
+        setFen(kbnkWrongCorner, "k7/8/8/8/3K4/1N6/8/2B5 w - - 0 1");
+    const int correctCornerBonus = kbnkParsed ? bishopKnightCornerBonus(kbnkCorrectCorner, WHITE) : -1;
+    const int wrongCornerBonus = kbnkParsed ? bishopKnightCornerBonus(kbnkWrongCorner, WHITE) : -1;
+    const bool kbnkCornerGood = kbnkParsed && correctCornerBonus == 112 && wrongCornerBonus == 0;
+    ok &= kbnkCornerGood;
+    std::printf("%s K+B+N vs K guides the defending king toward the bishop-coloured corner\n",
+                kbnkCornerGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
