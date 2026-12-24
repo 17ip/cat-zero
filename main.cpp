@@ -1695,9 +1695,11 @@ struct Searcher {
         const int origAlpha = alpha;
         int legal = 0;
         Move quiets[64];
+        int quietPieces[64];
         int nQuiets = 0;
 #if CAT_ZERO_CAPTURE_HISTORY
         Move captures[64];
+        int capturePieces[64], captureVictims[64];
         int nCaptures = 0;
 #endif
         bool skipQuiets = false;
@@ -1710,6 +1712,13 @@ struct Searcher {
             const bool quiet = !isCap && !mPromo(m);
             if (skipQuiets && quiet) continue;
 
+            // These pruning tests need the parent position, before Make.
+            const bool pruneMaterial = !root && bestScore > -MATE_IN_MAX && hasNonPawn(pos, us);
+            const bool quietSeeBad = pruneMaterial && quiet && !inCheck && depth <= 6 &&
+                                     !seeGE(pos, m, -30 * depth * depth);
+            const bool captureSeeBad = pruneMaterial && isCap && !inCheck && depth <= 5 &&
+                                       !seeGE(pos, m, -90 * depth);
+
             ScopedMove made(pos, m);
             Position& np = pos;
             if (kingExposed(np, us)) continue;
@@ -1720,7 +1729,7 @@ struct Searcher {
             const bool givesCheck = (quiet && legal > 1) ? isInCheck(np) : false;
 
             // shallow-depth pruning
-            if (!root && bestScore > -MATE_IN_MAX && hasNonPawn(pos, us)) {
+            if (pruneMaterial) {
                 if (quiet) {
                     const int lmp = (3 + depth * depth) / (improving ? 1 : 2);
                     if (!inCheck && depth <= 6 && legal > lmp) {
@@ -1729,8 +1738,8 @@ struct Searcher {
                     }
                     if (!pvNode && !inCheck && depth <= 6 && !givesCheck && staticEval + 100 + 80 * depth <= alpha)
                         continue;  // futility
-                    if (!inCheck && depth <= 6 && !givesCheck && !seeGE(pos, m, -30 * depth * depth)) continue;
-                } else if (isCap && !inCheck && depth <= 5 && !seeGE(pos, m, -90 * depth)) {
+                    if (!inCheck && depth <= 6 && !givesCheck && quietSeeBad) continue;
+                } else if (captureSeeBad) {
                     continue;
                 }
             }
@@ -1779,7 +1788,7 @@ struct Searcher {
                             }
                             for (int j = 0; j < nQuiets; j++) {
                                 const Move q = quiets[j];
-                                const int qf = mFrom(q), qt = mTo(q), qp = pos.board[qf];
+                                const int qf = mFrom(q), qt = mTo(q), qp = quietPieces[j];
                                 gravity(history[us][qf][qt], -bonus);
                                 if (prevPc != NO_PIECE) gravity16(contHist[prevPc][prevTo][qp][qt], -bonus);
                             }
@@ -1793,8 +1802,7 @@ struct Searcher {
                             gravity16(captureHist[pc][to][victim], bonus);
                             for (int j = 0; j < nCaptures; j++) {
                                 const Move q = captures[j];
-                                const int qf = mFrom(q), qt = mTo(q), qpc = pos.board[qf];
-                                const int qv = (mFlags(q) & F_EP) ? PAWN : typeOf(pos.board[qt]);
+                                const int qt = mTo(q), qpc = capturePieces[j], qv = captureVictims[j];
                                 gravity16(captureHist[qpc][qt][qv], -bonus);
                             }
 #endif
@@ -1803,9 +1811,17 @@ struct Searcher {
                     }
                 }
             }
-            if (quiet && nQuiets < 64) quiets[nQuiets++] = m;
+            if (quiet && nQuiets < 64) {
+                quiets[nQuiets] = m;
+                quietPieces[nQuiets++] = pc;
+            }
 #if CAT_ZERO_CAPTURE_HISTORY
-            else if (isCap && nCaptures < 64) captures[nCaptures++] = m;
+            else if (isCap && nCaptures < 64) {
+                captures[nCaptures] = m;
+                capturePieces[nCaptures] = pc;
+                captureVictims[nCaptures] = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[to]);
+                ++nCaptures;
+            }
 #endif
         }
 
