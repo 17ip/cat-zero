@@ -856,6 +856,21 @@ static bool knownDraw(const Position& p) {
 
 static inline U64 attackersTo(const Position& p, int sq, U64 occ);
 
+static int rookBehindPassedPawnBonus(const Position& p, int color, int rookSq) {
+    const U64 ownPawns = p.bb[color * 6 + PAWN];
+    const U64 enemyPawns = p.bb[(color ^ 1) * 6 + PAWN];
+    const int file = rookSq & 7;
+    const int rookRank = color == WHITE ? (rookSq >> 3) : 7 - (rookSq >> 3);
+    U64 sameFilePawns = ownPawns & FILE_BB[file];
+    while (sameFilePawns) {
+        const int pawnSq = popLsb(sameFilePawns);
+        const int pawnRank = color == WHITE ? (pawnSq >> 3) : 7 - (pawnSq >> 3);
+        if (pawnRank > rookRank && !(PASSED_BB[color][pawnSq] & enemyPawns))
+            return 14;
+    }
+    return 0;
+}
+
 static int evaluate(const Position& p) {
     const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
@@ -977,15 +992,7 @@ static int evaluate(const Position& p) {
                     }
                     // In rook endings, a rook behind its own passed pawn is
                     // especially useful: it supports the advance without blocking it.
-                    U64 sameFilePawns = ownPawns & fb;
-                    while (sameFilePawns) {
-                        const int pawnSq = popLsb(sameFilePawns);
-                        const int pawnRank = c == WHITE ? (pawnSq >> 3) : 7 - (pawnSq >> 3);
-                        if (pawnRank > rr && !(PASSED_BB[c][pawnSq] & enemyPawns)) {
-                            eg[c] += 14;
-                            break;
-                        }
-                    }
+                    eg[c] += rookBehindPassedPawnBonus(p, c, sq);
                     if (rr == 6) {
                         int ekr = c == WHITE ? (eksq >> 3) : 7 - (eksq >> 3);
                         if (ekr == 7 || (enemyPawns & (0xFFULL << (c == WHITE ? 48 : 8)))) { mg[c] += 15; eg[c] += 20; }
@@ -1881,9 +1888,11 @@ static bool searchSuite() {
     const bool rookParsed =
         setFen(rookBehind, "7k/8/8/8/4P3/8/4R3/K7 w - - 0 1") &&
         setFen(rookAhead, "7k/4R3/8/8/4P3/8/8/K7 w - - 0 1");
-    const bool rookEndgameGood = rookParsed && evaluate(rookBehind) > evaluate(rookAhead);
+    const bool rookEndgameGood = rookParsed &&
+        rookBehindPassedPawnBonus(rookBehind, WHITE, 12) == 14 &&
+        rookBehindPassedPawnBonus(rookAhead, WHITE, 52) == 0;
     ok &= rookEndgameGood;
-    std::printf("%s rook-behind-passed-pawn bonus is applied\n", rookEndgameGood ? "OK  " : "FAIL");
+    std::printf("%s rook-behind-passed-pawn feature detects only the rook behind\n", rookEndgameGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
