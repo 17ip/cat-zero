@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #ifndef CAT_ZERO_CAPTURE_HISTORY
-#define CAT_ZERO_CAPTURE_HISTORY 1
+#define CAT_ZERO_CAPTURE_HISTORY 0
 #endif
 #if CAT_ZERO_CAPTURE_HISTORY != 0 && CAT_ZERO_CAPTURE_HISTORY != 1
 #error "CAT_ZERO_CAPTURE_HISTORY must be 0 or 1"
