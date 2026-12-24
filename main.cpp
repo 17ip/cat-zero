@@ -1036,6 +1036,22 @@ static bool knownDraw(const Position& p) {
 
 static inline U64 attackersTo(const Position& p, int sq, U64 occ);
 
+// Count weak squares in the king zone using the same core idea as Stockfish:
+// enemy-attacked squares that are not defended twice by the king's side.
+static inline int kingRingWeakSquares(const Position& p, int color, U64 all) {
+    const int them = color ^ 1;
+    U64 ring = KING_ZONE_BB[color][kingSq(p, color)];
+    int weak = 0;
+    while (ring) {
+        const int sq = popLsb(ring);
+        const U64 attackers = attackersTo(p, sq, all);
+        const int enemyAttackers = popcnt(attackers & p.occ[them]);
+        const int ownDefenders = popcnt(attackers & p.occ[color]);
+        if (enemyAttackers && ownDefenders <= 1) ++weak;
+    }
+    return weak;
+}
+
 static int rookBehindPassedPawnBonus(const Position& p, int color, int rookSq) {
     const U64 ownPawns = p.bb[color * 6 + PAWN];
     const U64 enemyPawns = p.bb[(color ^ 1) * 6 + PAWN];
@@ -1060,6 +1076,7 @@ static int evaluate(const Position& p) {
     int mg[2] = {0, 0}, eg[2] = {0, 0}, npm[2] = {0, 0};
     int phase = 0;
     int atkUnits[2] = {0, 0}, atkCount[2] = {0, 0};
+    U64 kingRingAttacks[2] = {0, 0}, kingRingDoubleAttacks[2] = {0, 0};
     const U64 pawnAttBB[2] = {wpAttacks(p.bb[PAWN]), bpAttacks(p.bb[6 + PAWN])};
 
     for (int c = 0; c < 2; c++) {
@@ -1154,9 +1171,12 @@ static int evaluate(const Position& p) {
                 int n = popcnt(att & mobArea);
                 mg[c] += (n - MOB_BASE[m]) * MOB_MG[m];
                 eg[c] += (n - MOB_BASE[m]) * MOB_EG[m];
-                if (att & zone) {
+                const U64 ringAttacks = att & zone;
+                if (ringAttacks) {
                     atkCount[c]++;
-                    atkUnits[c] += ATK_WEIGHT[m] * popcnt(att & zone);
+                    atkUnits[c] += ATK_WEIGHT[m] * popcnt(ringAttacks);
+                    kingRingDoubleAttacks[c] |= kingRingAttacks[c] & ringAttacks;
+                    kingRingAttacks[c] |= ringAttacks;
                 }
                 if ((t == KNIGHT || t == BISHOP) && rr >= 3 && rr <= 5 && (pawnAttBB[c] & bit(sq)) &&
                     !(SPAN_BB[c][sq] & enemyPawns)) {  // outpost
@@ -1202,13 +1222,21 @@ static int evaluate(const Position& p) {
         if (!(FILE_BB[kf] & (ownPawns | enemyPawns))) mg[c] -= 15;
     }
 
-    // king danger from enemy pieces attacking the king zone
+    // King danger combines attacker quality with weak and multiply-attacked
+    // squares around the king. The concept is Stockfish-inspired; weights are
+    // conservative and tuned for CAT ZERO's simpler evaluation.
     for (int c = 0; c < 2; c++) {
-        int them = c ^ 1;
+        const int them = c ^ 1;
         if (atkCount[them] >= 2) {
-            int pen = std::min(atkUnits[them] * atkUnits[them] / 10, 400);
-            if (!p.bb[them * 6 + QUEEN]) pen /= 2;
-            mg[c] -= pen;
+            const int weakRing = kingRingWeakSquares(p, c, all);
+            const int doubleRing = popcnt(kingRingDoubleAttacks[them]);
+            const int attackedRing = popcnt(kingRingAttacks[them]);
+            int danger = atkUnits[them] * atkUnits[them] / 12;
+            danger += weakRing * 12;
+            danger += doubleRing * 8;
+            danger += std::max(0, attackedRing - 2) * 3;
+            if (!p.bb[them * 6 + QUEEN]) danger /= 2;
+            mg[c] -= std::min(danger, 480);
         }
     }
 
@@ -2081,6 +2109,19 @@ static bool searchSuite() {
     const bool quietGood = startParsed && quietScore == evaluate(start);
     ok &= quietGood;
     std::printf("%s non-stalemate quiet position keeps stand-pat score\n", quietGood ? "OK  " : "FAIL");
+
+    Position kingUnderPressure, kingSafe;
+    const bool kingSafetyParsed =
+        setFen(kingUnderPressure, "k7/6r1/2b5/8/5n2/7q/5PPP/6K1 w - - 0 1") &&
+        setFen(kingSafe, "k7/1r6/2b5/8/1n6/1q6/5PPP/6K1 w - - 0 1");
+    const int pressureWeak = kingSafetyParsed
+        ? kingRingWeakSquares(kingUnderPressure, WHITE, occAll(kingUnderPressure)) : -1;
+    const int safeWeak = kingSafetyParsed
+        ? kingRingWeakSquares(kingSafe, WHITE, occAll(kingSafe)) : -1;
+    const bool kingSafetyGood = kingSafetyParsed && pressureWeak > safeWeak;
+    ok &= kingSafetyGood;
+    std::printf("%s king safety detects weak squares under concentrated attack (%d vs %d)\\n",
+                kingSafetyGood ? "OK  " : "FAIL", pressureWeak, safeWeak);
 
     Searcher repetition;
     repetition.clear();
