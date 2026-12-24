@@ -1840,6 +1840,18 @@ static bool searchSuite() {
     std::printf("%s mate-in-one is found before search pruning (score %d)\n",
                 mateInOneGood ? "OK  " : "FAIL", mateInOneScore);
 
+    // Regression guard: this queen retreat is not check and must leave the
+    // defending king with legal moves. It caught a false mate shortcut.
+    Position queenRetreat;
+    const bool queenRetreatParsed = setFen(queenRetreat, "7k/5K2/6Q1/8/8/8/8/8 w - - 0 1");
+    const Move queenRetreatMove = queenRetreatParsed ? parseMove(queenRetreat, "g6g2") : 0;
+    if (queenRetreatMove) makeMove(queenRetreat, queenRetreatMove);
+    const bool falseMateGuardGood = queenRetreatParsed && queenRetreatMove &&
+        !isInCheck(queenRetreat) && hasLegalMove(queenRetreat);
+    ok &= falseMateGuardGood;
+    std::printf("%s queen retreat is not a false checkmate\\n",
+                falseMateGuardGood ? "OK  " : "FAIL");
+
     Position start;
     const bool startParsed = setFen(start, START_FEN);
     Searcher quiet;
