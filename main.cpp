@@ -27,8 +27,19 @@
 typedef uint64_t U64;
 typedef uint32_t Move;
 
+#ifndef CAT_ZERO_CAPTURE_HISTORY
+#define CAT_ZERO_CAPTURE_HISTORY 1
+#endif
+#if CAT_ZERO_CAPTURE_HISTORY != 0 && CAT_ZERO_CAPTURE_HISTORY != 1
+#error "CAT_ZERO_CAPTURE_HISTORY must be 0 or 1"
+#endif
+
 #define ENGINE_NAME "CAT ZERO"
+#if CAT_ZERO_CAPTURE_HISTORY
 #define ENGINE_VERSION "0.3.3"
+#else
+#define ENGINE_VERSION "0.3.3-no-caphist"
+#endif
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -1206,7 +1217,9 @@ struct Searcher {
     uint64_t nodes = 0;
     std::atomic<uint64_t> sharedNodes{0};
     int history[2][64][64];
+#if CAT_ZERO_CAPTURE_HISTORY
     int16_t captureHist[12][64][6];
+#endif
     int16_t contHist[12][64][12][64];
     Move counter[12][64];
     Move killers[MAX_PLY + 2][2];
@@ -1220,7 +1233,9 @@ struct Searcher {
 
     void clear() {
         std::memset(history, 0, sizeof(history));
+#if CAT_ZERO_CAPTURE_HISTORY
         std::memset(captureHist, 0, sizeof(captureHist));
+#endif
         std::memset(contHist, 0, sizeof(contHist));
         std::memset(counter, 0, sizeof(counter));
         std::memset(killers, 0, sizeof(killers));
@@ -1272,7 +1287,10 @@ struct Searcher {
                 if (victim != NO_TYPE) {
                     const int attacker = typeOf(pc);
                     const int mvv = victim * 16 + (5 - attacker);
-                    const int learned = captureHist[pc][to][victim] / 16;
+                    int learned = 0;
+#if CAT_ZERO_CAPTURE_HISTORY
+                    learned = captureHist[pc][to][victim] / 16;
+#endif
                     const bool good = qs || SEE_VAL[victim] >= SEE_VAL[attacker] || seeGE(p, m, 0);
                     sc = (good ? 1000000 : -200000) + mvv + learned;
                 } else if (qs) {
@@ -1424,8 +1442,12 @@ struct Searcher {
         Move bestMove = 0;
         const int origAlpha = alpha;
         int legal = 0;
-        Move quiets[64], captures[64];
-        int nQuiets = 0, nCaptures = 0;
+        Move quiets[64];
+        int nQuiets = 0;
+#if CAT_ZERO_CAPTURE_HISTORY
+        Move captures[64];
+        int nCaptures = 0;
+#endif
         bool skipQuiets = false;
 
         for (int i = 0; i < ml.count; i++) {
@@ -1513,6 +1535,7 @@ struct Searcher {
                                 killers[ply][1] = killers[ply][0];
                                 killers[ply][0] = m;
                             }
+#if CAT_ZERO_CAPTURE_HISTORY
                         } else if (isCap) {
                             const int victim = (mFlags(m) & F_EP) ? PAWN : typeOf(pos.board[to]);
                             gravity16(captureHist[pc][to][victim], bonus);
@@ -1522,13 +1545,16 @@ struct Searcher {
                                 const int qv = (mFlags(q) & F_EP) ? PAWN : typeOf(pos.board[qt]);
                                 gravity16(captureHist[qpc][qt][qv], -bonus);
                             }
+#endif
                         }
                         break;
                     }
                 }
             }
             if (quiet && nQuiets < 64) quiets[nQuiets++] = m;
+#if CAT_ZERO_CAPTURE_HISTORY
             else if (isCap && nCaptures < 64) captures[nCaptures++] = m;
+#endif
         }
 
         if (legal == 0) return inCheck ? -MATE + ply : 0;
