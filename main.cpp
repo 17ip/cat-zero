@@ -1763,6 +1763,9 @@ struct Searcher {
                 keyCount--;
                 if (abortSearch.load(std::memory_order_relaxed)) return 0;
                 if (sc >= beta) {
+#ifdef CAT_ZERO_DISABLE_NULL_VERIFY
+                    return sc >= MATE_IN_MAX ? beta : sc;
+#else
                     if (needsNullMoveVerification(pos, us, depth)) {
                         const int verify = negamax(pos, depth - R, beta - 1, beta, ply, false);
                         if (abortSearch.load(std::memory_order_relaxed)) return 0;
@@ -1774,6 +1777,7 @@ struct Searcher {
                     } else {
                         return sc >= MATE_IN_MAX ? beta : sc;
                     }
+#endif
                 }
             }
         }
