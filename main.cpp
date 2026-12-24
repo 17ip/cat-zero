@@ -28,7 +28,7 @@ typedef uint64_t U64;
 typedef uint32_t Move;
 
 #ifndef CAT_ZERO_CAPTURE_HISTORY
-#define CAT_ZERO_CAPTURE_HISTORY 0
+#define CAT_ZERO_CAPTURE_HISTORY 1
 #endif
 #if CAT_ZERO_CAPTURE_HISTORY != 0 && CAT_ZERO_CAPTURE_HISTORY != 1
 #error "CAT_ZERO_CAPTURE_HISTORY must be 0 or 1"
@@ -1455,6 +1455,10 @@ static inline int nullMoveReduction(int depth, int eval, int beta, int ply) {
     return 3 + depth / 3 + evalReduction;
 }
 
+static inline bool captureTargetThreatened(const Position& p, int to, int side) {
+    return attackedBy(p, to, side ^ 1, occAll(p));
+}
+
 static inline void pickMove(MoveList& ml, int i) {
     int best = i;
     for (int j = i + 1; j < ml.count; j++)
@@ -1503,7 +1507,7 @@ struct Searcher {
     PawnCorrectionEntry pawnCorrection[PAWN_CORRECTION_SIZE];
     PawnCorrectionEntry pieceCorrection[PAWN_CORRECTION_SIZE];
 #if CAT_ZERO_CAPTURE_HISTORY
-    int16_t captureHist[12][64][6];
+    int16_t captureHist[12][64][2][6];
 #endif
     int16_t contHist[12][64][12][64];
     Move counter[12][64];
@@ -1523,7 +1527,10 @@ struct Searcher {
         std::memset(pawnCorrection, 0, sizeof(pawnCorrection));
         std::memset(pieceCorrection, 0, sizeof(pieceCorrection));
 #if CAT_ZERO_CAPTURE_HISTORY
-        std::memset(captureHist, 0, sizeof(captureHist));
+        for (auto& byPiece : captureHist)
+            for (auto& bySquare : byPiece)
+                for (auto& byThreat : bySquare)
+                    for (auto& value : byThreat) value = -731;
 #endif
         std::memset(contHist, 0, sizeof(contHist));
         std::memset(counter, 0, sizeof(counter));
@@ -1607,7 +1614,8 @@ struct Searcher {
                     const int mvv = victim * 16 + (5 - attacker);
                     int learned = 0;
 #if CAT_ZERO_CAPTURE_HISTORY
-                    learned = captureHist[pc][to][victim] / 16;
+                    const bool threatened = captureTargetThreatened(p, to, us);
+                    learned = captureHist[pc][to][threatened][victim] / 16;
 #endif
                     const bool good = qs || SEE_VAL[victim] >= SEE_VAL[attacker] || seeGE(p, m, 0);
                     sc = (good ? 1000000 : -200000) + mvv + learned;
@@ -1817,6 +1825,7 @@ struct Searcher {
 #if CAT_ZERO_CAPTURE_HISTORY
         Move captures[64];
         int capturePieces[64], captureVictims[64];
+        bool captureThreats[64];
         int nCaptures = 0;
 #endif
         bool skipQuiets = false;
@@ -1915,15 +1924,6 @@ struct Searcher {
                                 killers[ply][1] = killers[ply][0];
                                 killers[ply][0] = m;
                             }
-#if CAT_ZERO_CAPTURE_HISTORY
-                        } else if (isCap) {
-                            gravity16(captureHist[pc][to][capturedType], bonus);
-                            for (int j = 0; j < nCaptures; j++) {
-                                const Move q = captures[j];
-                                const int qt = mTo(q), qpc = capturePieces[j], qv = captureVictims[j];
-                                gravity16(captureHist[qpc][qt][qv], -bonus);
-                            }
-#endif
                         }
                         break;
                     }
@@ -1938,12 +1938,37 @@ struct Searcher {
                 captures[nCaptures] = m;
                 capturePieces[nCaptures] = pc;
                 captureVictims[nCaptures] = capturedType;
+                captureThreats[nCaptures] = captureTargetThreatened(pos, to, us);
                 ++nCaptures;
             }
 #endif
         }
 
         if (legal == 0) return inCheck ? -MATE + ply : 0;
+#if CAT_ZERO_CAPTURE_HISTORY
+        // Update capture history once the node is complete: reward its best
+        // capture and penalize the other captures that were actually searched.
+        // The threatened-square bit is measured in the unchanged parent position.
+        if (depth >= 1 && std::abs(bestScore) < MATE_IN_MAX) {
+            const int bonus = std::min(150 * depth - 50, 1500);
+            const int bestFrom = bestMove ? mFrom(bestMove) : 0;
+            const int bestTo = bestMove ? mTo(bestMove) : 0;
+            const int bestPc = bestMove ? pos.board[bestFrom] : NO_PIECE;
+            const int bestVictim = bestMove
+                ? ((mFlags(bestMove) & F_EP) ? PAWN :
+                   (pos.board[bestTo] != NO_PIECE ? typeOf(pos.board[bestTo]) : NO_TYPE))
+                : NO_TYPE;
+            if (bestMove && bestVictim != NO_TYPE) {
+                const bool threatened = captureTargetThreatened(pos, bestTo, us);
+                gravity16(captureHist[bestPc][bestTo][threatened][bestVictim], bonus);
+            }
+            for (int j = 0; j < nCaptures; j++) {
+                if (captures[j] == bestMove) continue;
+                const int to = mTo(captures[j]);
+                gravity16(captureHist[capturePieces[j]][to][captureThreats[j]][captureVictims[j]], -bonus);
+            }
+        }
+#endif
         const int flag = bestScore >= beta ? TT_LOWER : (bestScore > origAlpha ? TT_EXACT : TT_UPPER);
         // Learn only from completed, non-mate searches with a useful lower/exact bound.
         if (!inCheck && depth >= 2 && flag != TT_UPPER &&
@@ -2138,6 +2163,17 @@ static bool searchSuite() {
         nullMoveReduction(9, 100, 0, 0) < nullMoveReduction(12, 100, 0, 0) &&
         nullMoveReduction(9, 600, 0, 8) > nullMoveReduction(9, 100, 0, 8) &&
         nullMoveReduction(9, 600, 0, 0) == nullMoveReduction(9, 100, 0, 0);
+    Position threatenedCapture, safeCapture;
+    const bool capturePositionsParsed =
+        setFen(threatenedCapture, "4r1k1/8/8/8/4p3/8/8/4K3 w - - 0 1") &&
+        setFen(safeCapture, "6k1/8/8/8/4p3/8/8/4K3 w - - 0 1");
+    const bool captureThreatKeyGood = capturePositionsParsed &&
+        captureTargetThreatened(threatenedCapture, 28, WHITE) &&
+        !captureTargetThreatened(safeCapture, 28, WHITE);
+    ok &= captureThreatKeyGood;
+    std::printf("%s capture history distinguishes threatened and safe target squares\\n",
+                captureThreatKeyGood ? "OK  " : "FAIL");
+
     ok &= nmpVerifyGood && nmpReductionGood;
     std::printf("%s null-move verification covers low material and very deep nodes\n",
                 nmpVerifyGood ? "OK  " : "FAIL");
