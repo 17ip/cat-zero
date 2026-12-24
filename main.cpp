@@ -913,9 +913,23 @@ static int evaluate(const Position& p) {
                 // Keep it deliberately smaller than a tactical SEE score:
                 // this is positional guidance, not a claim that the piece is lost.
                 U64 attackers = attackersTo(p, sq, all);
-                int enemyAttackers = popcnt(attackers & p.occ[them]);
+                U64 enemyAttackersBB = attackers & p.occ[them];
+                int enemyAttackers = popcnt(enemyAttackersBB);
                 int ownDefenders = popcnt(attackers & p.occ[c]);
-                if (enemyAttackers > 0) {
+
+                // Only count pressure from an attacker no more valuable than
+                // the target. This avoids treating a queen's remote attack on
+                // a pawn as reliable winning pressure in the static eval.
+                int leastEnemyAttacker = 100000;
+                U64 enemyScan = enemyAttackersBB;
+                while (enemyScan) {
+                    int attackerSq = popLsb(enemyScan);
+                    int attackerPiece = p.board[attackerSq];
+                    if (attackerPiece != NO_PIECE)
+                        leastEnemyAttacker = std::min(leastEnemyAttacker, MAT[typeOf(attackerPiece)]);
+                }
+
+                if (enemyAttackers > 0 && leastEnemyAttacker <= MAT[t]) {
                     int pressure = 0;
                     if (ownDefenders == 0)
                         pressure = std::min(MAT[t] / 8, 55);
