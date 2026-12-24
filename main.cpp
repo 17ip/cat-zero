@@ -1788,7 +1788,7 @@ static bool searchSuite() {
     if (pawnParsed) correction.updatePawnCorrection(pawnKeyA, 48, 4);
     const bool correctedEvalGood = pawnParsed && correction.correctedEval(pawnA) > rawCorrectionEval;
     ok &= correctedEvalGood;
-    std::printf("%s corrected evaluation combines learned pawn and piece terms\\n", correctedEvalGood ? "OK  " : "FAIL");
+    std::printf("%s corrected evaluation combines learned pawn and piece terms\n", correctedEvalGood ? "OK  " : "FAIL");
 
     correction.clear();
     if (pawnParsed) correction.updatePieceCorrection(piecePlacementKey(pawnA), 48, 4);
