@@ -67,3 +67,5 @@ The change passes the CI build, perft, search, evaluation-symmetry, and UCI regr
 ### King-safety follow-up: pawn pressure
 
 The `experiment/king-safety-pawn-pressure` branch extends the experimental king-danger model so individual pawns attacking the enemy king zone contribute to attacker count, attacked squares, and double-attack pressure. A regression test checks that a two-pawn storm is counted separately from a quiet king zone. This remains experimental until the CI suite and paired playing-strength test complete; no Elo gain is claimed.
+
+The pawn-pressure follow-up also includes `.github/workflows/king-safety-pawn-pressure-ablation.yml`, which runs a separate 200-game paired comparison against the same baseline.
