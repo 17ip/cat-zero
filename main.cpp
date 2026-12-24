@@ -83,7 +83,7 @@ struct MoveList {
 //  Precomputed tables
 // ----------------------------------------------------------------------------
 static U64 knightAtt[64], kingAtt[64], pawnAtt[2][64], rayTab[8][64];
-static U64 zPiece[12][64], zCastle[16], zEp[8], zRule50[101], zSide;
+static U64 zPiece[12][64], zPawn[2][64], zCastle[16], zEp[8], zRule50[101], zSide;
 static int castleMask[64];
 
 static U64 rngState = 0x9E3779B97F4A7C15ULL;
@@ -129,6 +129,8 @@ static void initTables() {
     }
     for (int p = 0; p < 12; p++)
         for (int s = 0; s < 64; s++) zPiece[p][s] = rnd();
+    for (int color = 0; color < 2; color++)
+        for (int s = 0; s < 64; s++) zPawn[color][s] = rnd();
     for (int i = 0; i < 16; i++) zCastle[i] = rnd();
     for (int i = 0; i < 8; i++) zEp[i] = rnd();
     for (int i = 0; i <= 100; i++) zRule50[i] = rnd();
@@ -259,6 +261,16 @@ struct Position {
     int fullmove;
     U64 key;
 };
+
+// Pawn-only Zobrist key: identical pawn structures share correction knowledge.
+static inline U64 pawnStructureKey(const Position& p) {
+    U64 key = 0;
+    for (int color = 0; color < 2; color++) {
+        U64 pawns = p.bb[color * 6 + PAWN];
+        while (pawns) key ^= zPawn[color][popLsb(pawns)];
+    }
+    return key;
+}
 
 static inline U64 occAll(const Position& p) { return p.occ[0] | p.occ[1]; }
 // The fifty-move clock changes search outcomes, so TT entries must distinguish it.
@@ -1217,6 +1229,9 @@ struct Searcher {
     uint64_t nodes = 0;
     std::atomic<uint64_t> sharedNodes{0};
     int history[2][64][64];
+    struct PawnCorrectionEntry { U64 key; int16_t value; int16_t pad; };
+    static const int PAWN_CORRECTION_SIZE = 1 << 14;
+    PawnCorrectionEntry pawnCorrection[PAWN_CORRECTION_SIZE];
 #if CAT_ZERO_CAPTURE_HISTORY
     int16_t captureHist[12][64][6];
 #endif
@@ -1233,12 +1248,25 @@ struct Searcher {
 
     void clear() {
         std::memset(history, 0, sizeof(history));
+        std::memset(pawnCorrection, 0, sizeof(pawnCorrection));
 #if CAT_ZERO_CAPTURE_HISTORY
         std::memset(captureHist, 0, sizeof(captureHist));
 #endif
         std::memset(contHist, 0, sizeof(contHist));
         std::memset(counter, 0, sizeof(counter));
         std::memset(killers, 0, sizeof(killers));
+    }
+
+    inline int pawnCorrectionValue(U64 key) const {
+        const PawnCorrectionEntry& entry = pawnCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
+        return entry.key == key ? std::max(-64, std::min(64, (int)entry.value / 32)) : 0;
+    }
+
+    inline void updatePawnCorrection(U64 key, int error, int depth) {
+        PawnCorrectionEntry& entry = pawnCorrection[key & (PAWN_CORRECTION_SIZE - 1)];
+        if (entry.key != key) { entry.key = key; entry.value = 0; }
+        const int bonus = std::max(-512, std::min(512, error * std::min(depth, 8) * 2));
+        gravity16(entry.value, bonus);
     }
 
     inline void countNode() {
@@ -1407,7 +1435,10 @@ struct Searcher {
         }
 
         int staticEval = NO_EVAL;
-        if (!inCheck) staticEval = evaluate(pos);
+        if (!inCheck) {
+            staticEval = evaluate(pos);
+            staticEval += pawnCorrectionValue(pawnStructureKey(pos));
+        }
         evalStack[ply] = staticEval;
         const bool improving = !inCheck && ply >= 2 && evalStack[ply - 2] != NO_EVAL && staticEval > evalStack[ply - 2];
 
@@ -1559,6 +1590,11 @@ struct Searcher {
 
         if (legal == 0) return inCheck ? -MATE + ply : 0;
         const int flag = bestScore >= beta ? TT_LOWER : (bestScore > origAlpha ? TT_EXACT : TT_UPPER);
+        // Learn only from completed, non-mate searches with a useful lower/exact bound.
+        if (!inCheck && depth >= 2 && flag != TT_UPPER &&
+            std::abs(bestScore) < MATE_IN_MAX && staticEval != NO_EVAL) {
+            updatePawnCorrection(pawnStructureKey(pos), bestScore - staticEval, depth);
+        }
         ttStore(transpositionKey(pos), bestMove, scoreToTT(bestScore, ply), std::min(depth, 127), flag);
         return bestScore;
     }
@@ -1689,6 +1725,25 @@ static bool searchSuite() {
     const bool nullGuardGood = minorParsed && nonPawnMaterial(loneMinor, WHITE) < MAT[ROOK];
     ok &= nullGuardGood;
     std::printf("%s null-move material guard rejects lone minor\n", nullGuardGood ? "OK  " : "FAIL");
+
+    Position pawnA, pawnB, pawnC;
+    const bool pawnParsed =
+        setFen(pawnA, "7k/8/8/3p4/4P3/8/8/K7 w - - 0 1") &&
+        setFen(pawnB, "7k/8/8/3p4/4P3/8/8/KN6 w - - 0 1") &&
+        setFen(pawnC, "7k/8/8/2pp4/4P3/8/8/K7 w - - 0 1");
+    const U64 pawnKeyA = pawnParsed ? pawnStructureKey(pawnA) : 0;
+    const bool pawnKeyGood = pawnParsed && pawnKeyA == pawnStructureKey(pawnB) &&
+                             pawnKeyA != pawnStructureKey(pawnC);
+    ok &= pawnKeyGood;
+    std::printf("%s pawn key ignores non-pawn pieces and detects pawn changes\n", pawnKeyGood ? "OK  " : "FAIL");
+
+    Searcher correction;
+    correction.clear();
+    if (pawnParsed) correction.updatePawnCorrection(pawnKeyA, 48, 4);
+    const bool correctionGood = pawnParsed && correction.pawnCorrectionValue(pawnKeyA) > 0 &&
+                                correction.pawnCorrectionValue(pawnStructureKey(pawnC)) == 0;
+    ok &= correctionGood;
+    std::printf("%s pawn correction learns by matching pawn structure\n", correctionGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
