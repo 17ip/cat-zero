@@ -890,6 +890,17 @@ static int evaluate(const Position& p) {
                 mg[c] += PASSED_MG[rr];
                 eg[c] += PASSED_EG[rr];
                 int stop = sq + up;
+                // A passed pawn is a race, not merely a pawn on an advanced rank.
+                // Compare both kings' distance to promotion and account for whose
+                // turn it is before estimating whether the defender can catch it.
+                const int promotionSq = c == WHITE ? ((sq & 7) + 56) : (sq & 7);
+                const int pawnMoves = 7 - rr + (p.side == c ? 0 : 1);
+                const int enemyRace = DIST[eksq][promotionSq] - pawnMoves;
+                const int ownRace = pawnMoves - DIST[ksq][promotionSq];
+                eg[c] += std::max(-32, std::min(40, enemyRace * 8));
+                eg[c] += std::max(-20, std::min(20, ownRace * 4));
+                // Retain the immediate block-square term: it captures a different
+                // feature from the promotion race above.
                 eg[c] += (DIST[eksq][stop] - DIST[ksq][stop]) * std::max(0, rr - 1);
                 if (all & bit(stop)) { mg[c] -= PASSED_MG[rr] / 4; eg[c] -= PASSED_EG[rr] / 4; }  // blocked
             }
@@ -963,6 +974,17 @@ static int evaluate(const Position& p) {
                         bool open = !(fb & enemyPawns);
                         mg[c] += open ? 20 : 10;
                         eg[c] += open ? 10 : 5;
+                    }
+                    // In rook endings, a rook behind its own passed pawn is
+                    // especially useful: it supports the advance without blocking it.
+                    U64 sameFilePawns = ownPawns & fb;
+                    while (sameFilePawns) {
+                        const int pawnSq = popLsb(sameFilePawns);
+                        const int pawnRank = c == WHITE ? (pawnSq >> 3) : 7 - (pawnSq >> 3);
+                        if (pawnRank > rr && !(PASSED_BB[c][pawnSq] & enemyPawns)) {
+                            eg[c] += 14;
+                            break;
+                        }
                     }
                     if (rr == 6) {
                         int ekr = c == WHITE ? (eksq >> 3) : 7 - (eksq >> 3);
@@ -1846,6 +1868,22 @@ static bool searchSuite() {
         correction.pieceCorrectionValue(piecePlacementKey(pawnB)) == 0;
     ok &= pieceCorrectionGood;
     std::printf("%s piece correction learns by matching piece placement\n", pieceCorrectionGood ? "OK  " : "FAIL");
+
+    Position passerNear, passerFar;
+    const bool passerParsed =
+        setFen(passerNear, "4k3/8/4P3/8/8/8/8/K7 w - - 0 1") &&
+        setFen(passerFar, "k7/8/4P3/8/8/8/8/K7 w - - 0 1");
+    const bool passerRaceGood = passerParsed && evaluate(passerFar) > evaluate(passerNear);
+    ok &= passerRaceGood;
+    std::printf("%s passed-pawn race values a distant defending king\n", passerRaceGood ? "OK  " : "FAIL");
+
+    Position rookBehind, rookAhead;
+    const bool rookParsed =
+        setFen(rookBehind, "7k/8/8/8/4P3/8/4R3/K7 w - - 0 1") &&
+        setFen(rookAhead, "7k/4R3/8/8/4P3/8/8/K7 w - - 0 1");
+    const bool rookEndgameGood = rookParsed && evaluate(rookBehind) > evaluate(rookAhead);
+    ok &= rookEndgameGood;
+    std::printf("%s rook-behind-passed-pawn bonus is applied\n", rookEndgameGood ? "OK  " : "FAIL");
 
     ttClear();
     std::printf(ok ? "search suite: ALL PASSED\n" : "search suite: FAILED\n");
