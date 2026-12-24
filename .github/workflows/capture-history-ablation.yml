@@ -34,7 +34,6 @@ jobs:
 
       - name: Check UCI compliance
         run: |
-          ./fastchess --help >/dev/null 2>&1 || true
           git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
           make -C fastchess-src -j2
           cp fastchess-src/fastchess ./fastchess
