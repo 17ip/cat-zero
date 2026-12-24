@@ -854,6 +854,8 @@ static bool knownDraw(const Position& p) {
     return false;
 }
 
+static inline U64 attackersTo(const Position& p, int sq, U64 occ);
+
 static int evaluate(const Position& p) {
     const U64 all = occAll(p);
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
@@ -906,6 +908,22 @@ static int evaluate(const Position& p) {
                 eg[c] += v;
                 npm[c] += MAT[t];
                 phase += PHASE[t];
+
+                // Mild static penalty for pieces under enemy pressure.
+                // Keep it deliberately smaller than a tactical SEE score:
+                // this is positional guidance, not a claim that the piece is lost.
+                U64 attackers = attackersTo(p, sq, all);
+                int enemyAttackers = popcnt(attackers & p.occ[them]);
+                int ownDefenders = popcnt(attackers & p.occ[c]);
+                if (enemyAttackers > 0) {
+                    int pressure = 0;
+                    if (ownDefenders == 0)
+                        pressure = std::min(MAT[t] / 8, 55);
+                    else if (enemyAttackers > ownDefenders)
+                        pressure = std::min(MAT[t] / 16, 25);
+                    mg[c] -= pressure;
+                    eg[c] -= pressure / 2;
+                }
                 U64 att;
                 switch (t) {
                     case KNIGHT: att = knightAtt[sq]; break;
