@@ -269,6 +269,7 @@ static inline U64 pawnStructureKey(const Position& p) {
         U64 pawns = p.bb[color * 6 + PAWN];
         while (pawns) key ^= zPawn[color][popLsb(pawns)];
     }
+    if (p.side == BLACK) key ^= zSide;  // correction values are side-to-move relative
     return key;
 }
 
