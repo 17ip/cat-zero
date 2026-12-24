@@ -1202,23 +1202,36 @@ static int evaluate(const Position& p) {
         }
         if (popcnt(p.bb[c * 6 + BISHOP]) >= 2) { mg[c] += 30; eg[c] += 40; }
 
-        // king: piece-square + pawn shield + open file
+        // king: piece-square + pawn shelter + open file
         mg[c] += KING_MG[c == WHITE ? (ksq ^ 56) : ksq];
         eg[c] += KING_EG[c == WHITE ? (ksq ^ 56) : ksq];
-        int kf = ksq & 7;
-        int shield = 0;
+        const int kf = ksq & 7;
+        int shelterPenalty = 0;
+        U64 shelterPawns = 0;
         for (int f2 = std::max(0, kf - 1); f2 <= std::min(7, kf + 1); f2++) {
-            U64 pf = ownPawns & FILE_BB[f2] & PASSED_BB[c][ksq];
-            if (!pf) {
-                shield += 25;
-            } else {
-                int psq = c == WHITE ? lsb(pf) : msb(pf);
-                int dist = std::abs((psq >> 3) - (ksq >> 3));
-                if (dist >= 3) shield += 12;
-                else if (dist == 2) shield += 4;
+            const U64 fileShelter = ownPawns & FILE_BB[f2] & PASSED_BB[c][ksq];
+            if (!fileShelter) {
+                shelterPenalty += 22;
+                continue;
             }
+            const int psq = c == WHITE ? lsb(fileShelter) : msb(fileShelter);
+            shelterPawns |= bit(psq);
+            const int dist = std::abs((psq >> 3) - (ksq >> 3));
+            if (dist >= 3) shelterPenalty += 14;
+            else if (dist == 2) shelterPenalty += 6;
         }
-        mg[c] -= shield;
+
+        // A pawn shield that is directly challenged by an enemy pawn is less
+        // reliable than an intact one. Keep this term small: exchanges and
+        // pawn breaks are tactical, while this is only a static warning.
+        U64 enemyPawnScan = enemyPawns;
+        int challengedShieldPawns = 0;
+        while (enemyPawnScan) {
+            const int psq = popLsb(enemyPawnScan);
+            if (pawnAtt[them][psq] & shelterPawns) ++challengedShieldPawns;
+        }
+        shelterPenalty += std::min(16, challengedShieldPawns * 8);
+        mg[c] -= shelterPenalty;
         if (!(FILE_BB[kf] & (ownPawns | enemyPawns))) mg[c] -= 15;
     }
 
