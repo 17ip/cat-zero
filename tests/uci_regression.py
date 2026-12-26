@@ -6,6 +6,7 @@ import re
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -33,6 +34,7 @@ CASES = [
 
 
 def run_case(engine, case):
+    empty_tb = tempfile.TemporaryDirectory(prefix="cat-zero-syzygy-empty-")
     proc = subprocess.Popen(
         [engine],
         stdin=subprocess.PIPE,
@@ -49,7 +51,9 @@ def run_case(engine, case):
 
     try:
         commands = (
-            "uci\nisready\n"
+            "uci\n"
+            f"setoption name SyzygyPath value {empty_tb.name}\n"
+            "isready\n"
             f"position fen {case['fen']}\n"
             f"go depth {case['depth']}\n"
         ).encode("ascii")
@@ -77,6 +81,10 @@ def run_case(engine, case):
 
         if bestmove is None:
             raise RuntimeError("bestmove was not returned")
+        if not any(line.startswith("option name SyzygyPath type string") for line in output):
+            raise AssertionError("SyzygyPath UCI option was not advertised")
+        if not any("Syzygy: no usable tablebase files found" in line for line in output):
+            raise AssertionError("empty Syzygy path did not fall back cleanly")
         if bestmove not in case["bestmoves"]:
             raise AssertionError(
                 f"unexpected bestmove {bestmove!r}. Output: {' | '.join(output[-12:])}"
@@ -97,6 +105,7 @@ def run_case(engine, case):
             except Exception:
                 proc.kill()
                 proc.wait()
+        empty_tb.cleanup()
 
 
 def main():

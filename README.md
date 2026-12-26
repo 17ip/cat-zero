@@ -14,14 +14,14 @@ A UCI chess engine written from scratch in C++.
 Linux / macOS:
 
 ```sh
-g++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
+g++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o cat-zero main.cpp third_party/fathom/tbprobe.c
 ```
 
 Android Termux:
 
 ```sh
 pkg install clang
-clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
+clang++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o cat-zero main.cpp third_party/fathom/tbprobe.c
 ```
 
 ## UCI options
@@ -31,7 +31,47 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 | Hash | 16 MB | Up to 2048 MB |
 | Threads | 1 | Up to 64 search threads |
 | Move Overhead | 50 ms | Time reserved per move |
+| SyzygyPath | <empty> | Folder path(s) containing Syzygy .rtbw / .rtbz files |
 | Clear Hash | — | Clears the transposition table |
+
+### Syzygy tablebases
+
+CAT ZERO uses the Fathom Syzygy probe library. Set the UCI option to the directory containing your tablebase files:
+
+```text
+setoption name SyzygyPath value /path/to/syzygy
+isready
+```
+
+Fathom can probe positions up to seven pieces when the corresponding files are present. At the root, CAT ZERO uses DTZ probing to select a tablebase move while accounting for the fifty-move clock. During search it uses the thread-safe WDL probe only when the half-move clock is zero and castling rights are absent; cursed wins and blessed losses are scored as draws. Positions that cannot be probed continue through the normal search and the existing KPK/KBNK fallback logic. No tablebase data files are included in this repository; provide your own .rtbw and .rtbz files and configure SyzygyPath.
+
+
+#### Download a small starter set (optional)
+
+The engine binary and Fathom reader stay small; Syzygy data is downloaded separately, just as it is with Stockfish. The repository does **not** bundle the multi-gigabyte tablebase collection.
+
+Python 3 is enough to download a small, known-good KQvK starter set (one WDL file and one DTZ file):
+
+Linux / macOS:
+```sh
+python3 scripts/download_syzygy.py
+```
+
+Android Termux:
+```sh
+pkg install python
+python scripts/download_syzygy.py
+```
+
+This creates a local `syzygy/` folder, ignored by Git, and prints the exact `SyzygyPath` command. To add more table pairs, repeat `--table` with table names available in the Lichess 3-4-5 tablebase collection, for example:
+
+```sh
+python3 scripts/download_syzygy.py --table KQvK --table KRvK
+```
+
+You can download only one file family with `--format wdl` or `--format dtz`, or choose a different destination with `--dir /path/to/tablebases`. The default is intentionally small; downloading every 3-4-5 table can consume substantial storage and bandwidth. The downloader skips files already present and writes downloads atomically so interrupted transfers do not leave partial table files.
+
+Fathom source and its MIT license are vendored in third_party/fathom/ from https://github.com/jdart1/Fathom. Its license and upstream copyright notices are retained. tbprobe.c includes tbchess.c and stdendian.h directly, so keep all three source/header files together; only tbprobe.c is passed to the compiler.
 
 ## Tests
 
@@ -41,9 +81,10 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 ./cat-zero evalsym
 ./cat-zero bench
 python3 tests/uci_regression.py ./cat-zero
+python3 tests/syzygy_regression.py ./cat-zero /path/to/syzygy
 ```
 
-The UCI regression test checks startup, a depth-limited best move, mate-in-one search, and checkmate/stalemate responses.
+The UCI regression test checks startup, a depth-limited best move, mate-in-one search, and checkmate/stalemate responses. The Syzygy regression test requires the KQvK `.rtbw` and `.rtbz` files and verifies DTZ root probing for both sides to move plus WDL probing inside search after a capture. CI downloads only these small test tables temporarily; no tablebase data is committed to the repository.
 
 ## Strength-test note
 
