@@ -9,12 +9,15 @@ import time
 
 
 POSITIONS = [
-    ("white to move in KQvK", "k7/8/1QK5/8/8/8/8/8 w - - 0 1"),
-    ("black to move in KQvK", "8/8/8/8/8/1qk5/8/K7 b - - 0 1"),
+    ("white to move in KQvK", "k7/8/1QK5/8/8/8/8/8 w - - 0 1", True, None),
+    ("black to move in KQvK", "8/8/8/8/8/1qk5/8/K7 b - - 0 1", True, None),
+    # Four-piece root is outside the downloaded table. Qxa8 captures the rook,
+    # creating a three-piece KQvK child that must be scored by the in-search WDL probe.
+    ("in-search WDL after rook capture", "r7/8/7k/8/8/8/4K3/Q7 w - - 0 1", False, "a1a8"),
 ]
 
 
-def run_position(engine, tablebase_dir, name, fen):
+def run_position(engine, tablebase_dir, name, fen, expect_root_hit, expected_move):
     proc = subprocess.Popen(
         [engine],
         stdin=subprocess.PIPE,
@@ -62,10 +65,18 @@ def run_position(engine, tablebase_dir, name, fen):
             raise AssertionError(f"{name}: no legal tablebase move. Output: {output[-15:]}")
         if not any("Syzygy ready: up to 3 pieces" in line for line in output):
             raise AssertionError(f"{name}: Fathom did not initialize. Output: {output[-15:]}")
-        if not any("Syzygy root hit: WDL win, DTZ" in line for line in output):
+        root_hit = any("Syzygy root hit: WDL win, DTZ" in line for line in output)
+        if expect_root_hit and not root_hit:
             raise AssertionError(f"{name}: root DTZ probe did not hit. Output: {output[-15:]}")
+        if not expect_root_hit and root_hit:
+            raise AssertionError(f"{name}: expected a root miss so the in-search WDL path is exercised")
+        if expected_move is not None and bestmove != expected_move:
+            raise AssertionError(f"{name}: expected {expected_move}, got {bestmove}. Output: {output[-15:]}")
+        if not expect_root_hit and not any("score cp 19" in line or "score cp 20" in line for line in output):
+            raise AssertionError(f"{name}: in-search WDL score was not reflected in root score. Output: {output[-15:]}")
 
-        print(f"PASS: {name}, Syzygy DTZ root hit, bestmove {bestmove}")
+        path = "DTZ root" if expect_root_hit else "WDL search"
+        print(f"PASS: {name}, Syzygy {path}, bestmove {bestmove}")
     finally:
         selector.close()
         if proc.poll() is None:
@@ -93,8 +104,8 @@ def main():
         return 2
 
     try:
-        for name, fen in POSITIONS:
-            run_position(engine, tablebase_dir, name, fen)
+        for name, fen, expect_root_hit, expected_move in POSITIONS:
+            run_position(engine, tablebase_dir, name, fen, expect_root_hit, expected_move)
     except Exception as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
