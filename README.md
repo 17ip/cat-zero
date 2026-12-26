@@ -45,6 +45,32 @@ isready
 
 Fathom can probe positions up to seven pieces when the corresponding files are present. At the root, CAT ZERO uses DTZ probing to select a tablebase move while accounting for the fifty-move clock. During search it uses the thread-safe WDL probe only when the half-move clock is zero and castling rights are absent; cursed wins and blessed losses are scored as draws. Positions that cannot be probed continue through the normal search and the existing KPK/KBNK fallback logic. No tablebase data files are included in this repository; provide your own .rtbw and .rtbz files and configure SyzygyPath.
 
+
+#### Download a small starter set (optional)
+
+The engine binary and Fathom reader stay small; Syzygy data is downloaded separately, just as it is with Stockfish. The repository does **not** bundle the multi-gigabyte tablebase collection.
+
+Python 3 is enough to download a small, known-good KQvK starter set (one WDL file and one DTZ file):
+
+Linux / macOS:
+```sh
+python3 scripts/download_syzygy.py
+```
+
+Android Termux:
+```sh
+pkg install python
+python scripts/download_syzygy.py
+```
+
+This creates a local `syzygy/` folder, ignored by Git, and prints the exact `SyzygyPath` command. To add more table pairs, repeat `--table` with table names available in the Lichess 3-4-5 tablebase collection, for example:
+
+```sh
+python3 scripts/download_syzygy.py --table KQvK --table KRvK
+```
+
+You can download only one file family with `--format wdl` or `--format dtz`, or choose a different destination with `--dir /path/to/tablebases`. The default is intentionally small; downloading every 3-4-5 table can consume substantial storage and bandwidth. The downloader skips files already present and writes downloads atomically so interrupted transfers do not leave partial table files.
+
 Fathom source and its MIT license are vendored in third_party/fathom/ from https://github.com/jdart1/Fathom. Its license and upstream copyright notices are retained. tbprobe.c includes tbchess.c and stdendian.h directly, so keep all three source/header files together; only tbprobe.c is passed to the compiler.
 
 ## Tests
