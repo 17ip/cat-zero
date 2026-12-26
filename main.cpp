@@ -1034,6 +1034,262 @@ static bool knownDraw(const Position& p) {
     return false;
 }
 
+
+namespace kpk {
+enum { UNKNOWN = 0, DRAW = 1, WIN = 2, INVALID = 3 };
+static constexpr int STATE_COUNT = 24 * 64 * 64 * 2;
+static uint8_t table[STATE_COUNT];
+
+static inline int index(int stm, int wk, int bk, int p) {
+    const int pi = ((p >> 3) - 1) * 4 + (p & 7);
+    return ((pi * 64 + wk) * 64 + bk) * 2 + stm;
+}
+static inline int pawnSquare(int pi) { return (pi / 4 + 1) * 8 + (pi % 4); }
+
+static inline bool invalidState(int stm, int wk, int bk, int p) {
+    return wk == bk || (kingAtt[wk] & bit(bk)) || wk == p || bk == p ||
+           (stm == WHITE && (pawnAtt[WHITE][p] & bit(bk)));
+}
+
+// WDL is from the pawn side's point of view. UNKNOWN states are resolved to
+// draws after the attractor reaches its fixed point.
+static int classify(int stm, int wk, int bk, int p) {
+    if (stm == WHITE) {
+        bool anyWin = false, anyUnknown = false;
+
+        U64 kingMoves = kingAtt[wk] & ~kingAtt[bk] & ~bit(p) & ~bit(bk);
+        while (kingMoves) {
+            const int to = popLsb(kingMoves);
+            const int child = table[index(BLACK, to, bk, p)];
+            if (child == WIN) anyWin = true;
+            else if (child == UNKNOWN) anyUnknown = true;
+        }
+
+        const int to = p + 8;
+        // The one-square advance must be clear before either push is legal.
+        if (to < 64 && to != wk && to != bk) {
+            if ((to >> 3) == 7) {
+                // A promoted piece wins unless the bare king can capture it
+                // immediately without moving onto a square defended by WK.
+                if (!(kingAtt[bk] & bit(to)) || (kingAtt[wk] & bit(to)))
+                    anyWin = true;
+            } else {
+                const int child = table[index(BLACK, wk, bk, to)];
+                if (child == WIN) anyWin = true;
+                else if (child == UNKNOWN) anyUnknown = true;
+
+                if ((p >> 3) == 1) {
+                    const int doubleTo = p + 16;
+                    if (doubleTo != wk && doubleTo != bk) {
+                        const int doubleChild = table[index(BLACK, wk, bk, doubleTo)];
+                        if (doubleChild == WIN) anyWin = true;
+                        else if (doubleChild == UNKNOWN) anyUnknown = true;
+                    }
+                }
+            }
+        }
+        return anyWin ? WIN : (anyUnknown ? UNKNOWN : DRAW);
+    }
+
+    bool anyMove = false, anyDraw = false, anyUnknown = false;
+    U64 kingMoves = kingAtt[bk] & ~kingAtt[wk] & ~pawnAtt[WHITE][p] & ~bit(wk);
+    while (kingMoves) {
+        const int to = popLsb(kingMoves);
+        anyMove = true;
+        if (to == p) {
+            anyDraw = true; // capture the pawn: bare kings remain
+            continue;
+        }
+        const int child = table[index(WHITE, wk, to, p)];
+        if (child == DRAW) anyDraw = true;
+        else if (child == UNKNOWN) anyUnknown = true;
+    }
+    if (!anyMove) return (pawnAtt[WHITE][p] & bit(bk)) ? WIN : DRAW;
+    return anyDraw ? DRAW : (anyUnknown ? UNKNOWN : WIN);
+}
+
+static void init() {
+    for (int pi = 0; pi < 24; ++pi) {
+        const int p = pawnSquare(pi);
+        for (int wk = 0; wk < 64; ++wk) {
+            for (int bk = 0; bk < 64; ++bk) {
+                for (int stm = 0; stm < 2; ++stm) {
+                    table[index(stm, wk, bk, p)] =
+                        invalidState(stm, wk, bk, p) ? INVALID : UNKNOWN;
+                }
+            }
+        }
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int pi = 0; pi < 24; ++pi) {
+            const int p = pawnSquare(pi);
+            for (int wk = 0; wk < 64; ++wk) {
+                for (int bk = 0; bk < 64; ++bk) {
+                    for (int stm = 0; stm < 2; ++stm) {
+                        uint8_t& state = table[index(stm, wk, bk, p)];
+                        if (state != UNKNOWN) continue;
+                        const int result = classify(stm, wk, bk, p);
+                        if (result != UNKNOWN) {
+                            state = (uint8_t)result;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Remaining cyclic states are draws under infinite-play WDL semantics.
+    for (int i = 0; i < STATE_COUNT; ++i)
+        if (table[i] == UNKNOWN) table[i] = DRAW;
+}
+
+// Exhaustive closure check: every WDL label must agree with the legal
+// successor choices of that state. This catches bad transitions and
+// incomplete retrograde propagation, not merely table initialization.
+static bool verify() {
+    int valid = 0, wins = 0, draws = 0, invalid = 0, errors = 0;
+    for (int pi = 0; pi < 24; ++pi) {
+        const int p = pawnSquare(pi);
+        for (int wk = 0; wk < 64; ++wk) {
+            for (int bk = 0; bk < 64; ++bk) {
+                for (int stm = 0; stm < 2; ++stm) {
+                    const int actual = table[index(stm, wk, bk, p)];
+                    if (invalidState(stm, wk, bk, p)) {
+                        ++invalid;
+                        if (actual != INVALID) ++errors;
+                        continue;
+                    }
+                    ++valid;
+                    if (actual == WIN) ++wins;
+                    else if (actual == DRAW) ++draws;
+                    else ++errors;
+
+                    int expected = DRAW;
+                    if (stm == WHITE) {
+                        bool canWin = false;
+                        U64 kingMoves = kingAtt[wk] & ~kingAtt[bk] & ~bit(p) & ~bit(bk);
+                        while (kingMoves) {
+                            const int to = popLsb(kingMoves);
+                            if (table[index(BLACK, to, bk, p)] == WIN) canWin = true;
+                        }
+
+                        const int to = p + 8;
+                        if (to < 64 && to != wk && to != bk) {
+                            if ((to >> 3) == 7) {
+                                if (!(kingAtt[bk] & bit(to)) || (kingAtt[wk] & bit(to)))
+                                    canWin = true;
+                            } else {
+                                if (table[index(BLACK, wk, bk, to)] == WIN)
+                                    canWin = true;
+                                if ((p >> 3) == 1) {
+                                    const int doubleTo = p + 16;
+                                    if (doubleTo != wk && doubleTo != bk &&
+                                        table[index(BLACK, wk, bk, doubleTo)] == WIN)
+                                        canWin = true;
+                                }
+                            }
+                        }
+                        expected = canWin ? WIN : DRAW;
+                    } else {
+                        bool anyMove = false, allMovesLose = true;
+                        U64 kingMoves = kingAtt[bk] & ~kingAtt[wk] & ~pawnAtt[WHITE][p] & ~bit(wk);
+                        while (kingMoves) {
+                            const int to = popLsb(kingMoves);
+                            anyMove = true;
+                            if (to == p || table[index(WHITE, wk, to, p)] != WIN)
+                                allMovesLose = false;
+                        }
+                        if (!anyMove)
+                            expected = (pawnAtt[WHITE][p] & bit(bk)) ? WIN : DRAW;
+                        else
+                            expected = allMovesLose ? WIN : DRAW;
+                    }
+                    if (actual != expected) ++errors;
+                }
+            }
+        }
+    }
+    std::printf("%s KPK WDL closure: %d valid states (%d wins, %d draws), %d invalid, %d errors\n",
+                errors == 0 ? "OK  " : "FAIL", valid, wins, draws, invalid, errors);
+    return errors == 0;
+}
+} // namespace kpk
+
+// KPK is a theoretical WDL table (50-move adjudication remains in search).
+// KBNK is a directional heuristic: it drives the lone king toward a corner
+// whose square colour matches the bishop; it is not a mate-distance table.
+static bool specialEndgame(const Position& p, int& score) {
+    const int pieces = popcnt(occAll(p));
+    if (pieces == 3) {
+        for (int strong = 0; strong < 2; ++strong) {
+            const int weak = strong ^ 1;
+            if (p.occ[weak] != p.bb[weak * 6 + KING]) continue;
+            if (popcnt(p.bb[strong * 6 + PAWN]) != 1) continue;
+            if (p.occ[strong] != (p.bb[strong * 6 + KING] | p.bb[strong * 6 + PAWN]))
+                continue;
+
+            int wk = kingSq(p, strong);
+            int bk = kingSq(p, weak);
+            int ps = lsb(p.bb[strong * 6 + PAWN]);
+            int stm = p.side == strong ? WHITE : BLACK;
+
+            if (strong == BLACK) {
+                wk ^= 56;
+                bk ^= 56;
+                ps ^= 56;
+            }
+            if ((ps & 7) > 3) {
+                wk ^= 7;
+                bk ^= 7;
+                ps ^= 7;
+            }
+            const int rank = ps >> 3;
+            if (rank < 1 || rank > 6) return false;
+
+            const int result = kpk::table[kpk::index(stm, wk, bk, ps)];
+            if (result != kpk::WIN && result != kpk::DRAW) return false;
+            const int value = result == kpk::WIN ? 500 + 40 * rank : 0;
+            score = p.side == strong ? value : -value;
+            return true;
+        }
+    }
+
+    if (pieces == 4) {
+        for (int strong = 0; strong < 2; ++strong) {
+            const int weak = strong ^ 1;
+            if (p.occ[weak] != p.bb[weak * 6 + KING]) continue;
+            if (popcnt(p.bb[strong * 6 + BISHOP]) != 1 ||
+                popcnt(p.bb[strong * 6 + KNIGHT]) != 1)
+                continue;
+            if (p.occ[strong] != (p.bb[strong * 6 + KING] |
+                                  p.bb[strong * 6 + BISHOP] |
+                                  p.bb[strong * 6 + KNIGHT]))
+                continue;
+
+            const int bishop = lsb(p.bb[strong * 6 + BISHOP]);
+            const bool darkBishop = (((bishop >> 3) + (bishop & 7)) & 1) == 0;
+            const int c1 = darkBishop ? 0 : 56;
+            const int c2 = darkBishop ? 63 : 7;
+            const int bk = kingSq(p, weak);
+            const int wk = kingSq(p, strong);
+            auto manhattan = [](int a, int b) {
+                return std::abs((a >> 3) - (b >> 3)) + std::abs((a & 7) - (b & 7));
+            };
+            const int cornerDistance = std::min(manhattan(bk, c1), manhattan(bk, c2));
+            const int kingDistance = manhattan(wk, bk);
+            const int value = 700 + (7 - cornerDistance) * 50 + (14 - kingDistance) * 8;
+            score = p.side == strong ? value : -value;
+            return true;
+        }
+    }
+    return false;
+}
+
+
 static inline U64 attackersTo(const Position& p, int sq, U64 occ);
 
 static int rookBehindPassedPawnBonus(const Position& p, int color, int rookSq) {
@@ -1056,6 +1312,8 @@ static int evaluate(const Position& p) {
     U64 heavy = p.bb[PAWN] | p.bb[6 + PAWN] | p.bb[ROOK] | p.bb[6 + ROOK] | p.bb[QUEEN] | p.bb[6 + QUEEN];
     if (!heavy && popcnt(all) <= 3) return 0;  // K vs K, K+minor vs K
     if (knownDraw(p)) return 0;
+    int specialScore = 0;
+    if (specialEndgame(p, specialScore)) return specialScore;
 
     int mg[2] = {0, 0}, eg[2] = {0, 0}, npm[2] = {0, 0};
     int phase = 0;
@@ -2082,6 +2340,29 @@ static bool searchSuite() {
     ok &= quietGood;
     std::printf("%s non-stalemate quiet position keeps stand-pat score\n", quietGood ? "OK  " : "FAIL");
 
+    // Exhaustively validate the KPK table against every legal successor.
+    const bool kpkClosureGood = kpk::verify();
+    ok &= kpkClosureGood;
+
+    Position kpkWin, kpkDraw, kpkBlackWin, kpkFileMirror, kbnk;
+    const bool endgamePositionsParsed =
+        setFen(kpkWin, "2k5/P7/K7/8/8/8/8/8 w - - 0 1") &&
+        setFen(kpkDraw, "8/8/8/8/8/k7/P7/K7 w - - 0 1") &&
+        setFen(kpkBlackWin, "8/8/8/8/8/K7/p7/2k5 b - - 0 1") &&
+        setFen(kpkFileMirror, "5k2/7P/7K/8/8/8/8/8 w - - 0 1") &&
+        setFen(kbnk, "k7/8/8/8/2B1K3/5N2/8/8 w - - 0 1");
+    int kpkWinScore = 0, kpkDrawScore = 9999, kpkBlackScore = 0,
+        kpkMirrorScore = 0, kbnkScore = 0;
+    const bool kpkExamplesGood = endgamePositionsParsed &&
+        specialEndgame(kpkWin, kpkWinScore) && kpkWinScore >= 500 &&
+        specialEndgame(kpkDraw, kpkDrawScore) && kpkDrawScore == 0 &&
+        specialEndgame(kpkBlackWin, kpkBlackScore) && kpkBlackScore >= 500 &&
+        specialEndgame(kpkFileMirror, kpkMirrorScore) && kpkMirrorScore >= 500 &&
+        specialEndgame(kbnk, kbnkScore) && kbnkScore >= 700;
+    ok &= kpkExamplesGood;
+    std::printf("%s KPK win/draw, colour/file normalization, and KBNK guidance examples\n",
+                kpkExamplesGood ? "OK  " : "FAIL");
+
     Searcher repetition;
     repetition.clear();
     repetition.keyCount = 5;
@@ -2537,6 +2818,7 @@ int main(int argc, char** argv) {
     initTables();
     initMagics();
     initEvalTables();
+    kpk::init();
     initSearch();
     ttResize(16);
     setFen(rootPos, START_FEN);
