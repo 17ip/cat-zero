@@ -14,14 +14,14 @@ A UCI chess engine written from scratch in C++.
 Linux / macOS:
 
 ```sh
-g++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
+g++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o cat-zero main.cpp third_party/fathom/tbprobe.c
 ```
 
 Android Termux:
 
 ```sh
 pkg install clang
-clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
+clang++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o cat-zero main.cpp third_party/fathom/tbprobe.c
 ```
 
 ## UCI options
@@ -31,7 +31,22 @@ clang++ -O3 -std=c++17 -pthread -o cat-zero main.cpp
 | Hash | 16 MB | Up to 2048 MB |
 | Threads | 1 | Up to 64 search threads |
 | Move Overhead | 50 ms | Time reserved per move |
+| Threads | 1 | Up to 64 search threads |
+| SyzygyPath | <empty> | Folder path(s) containing Syzygy .rtbw / .rtbz files |
 | Clear Hash | — | Clears the transposition table |
+
+### Syzygy tablebases
+
+CAT ZERO uses the Fathom Syzygy probe library. Set the UCI option to the directory containing your tablebase files:
+
+```text
+setoption name SyzygyPath value /path/to/syzygy
+isready
+```
+
+Fathom can probe positions up to seven pieces when the corresponding files are present. At the root, CAT ZERO uses DTZ probing to select a tablebase move while accounting for the fifty-move clock. During search it uses the thread-safe WDL probe only when the half-move clock is zero and castling rights are absent; cursed wins and blessed losses are scored as draws. Positions that cannot be probed continue through the normal search and the existing KPK/KBNK fallback logic. No tablebase data files are included in this repository; provide your own .rtbw and .rtbz files and configure SyzygyPath.
+
+Fathom source and its MIT license are vendored in third_party/fathom/ from https://github.com/jdart1/Fathom. Its license and upstream copyright notices are retained. tbprobe.c includes tbchess.c directly, so only tbprobe.c is passed to the compiler.
 
 ## Tests
 
