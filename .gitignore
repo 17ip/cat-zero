@@ -1,0 +1,5 @@
+# Syzygy tablebase data is user-downloaded and must not be committed.
+syzygy/
+syzygy-data/
+*.rtbw
+*.rtbz
