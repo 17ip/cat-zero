@@ -1,0 +1,90 @@
+name: CAT ZERO feature regression matrix
+
+on:
+  push:
+    branches:
+      - experiment/strength-regression-matrix
+  workflow_dispatch:
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch all refs
+        run: git fetch --force origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'
+
+      - name: Build baseline and isolated historical snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p engines
+          git show v0.3.2:main.cpp > /tmp/base.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o engines/base /tmp/base.cpp
+          build_snapshot() {
+            label="$1"
+            ref="$2"
+            git show "${ref}:main.cpp" > "/tmp/${label}.cpp"
+            g++ -O3 -std=c++17 -pthread -mpopcnt -o "engines/${label}" "/tmp/${label}.cpp"
+          }
+          build_snapshot qsearch 0ce10079
+          build_snapshot capture_history 39de3ddf
+          build_snapshot capture_disabled af1bf32b
+          build_snapshot pawn_correction f9b2539c
+          build_snapshot piece_correction 5ddc4bbb
+          build_snapshot piece_pressure 6e01f972
+          build_snapshot rook_endgame 0b3dafa9
+          build_snapshot make_undo c18d5598
+          build_snapshot null_tt d03019f5
+          build_snapshot mate_fixes 530473c1
+          build_snapshot kpk_kbnk 45d0d771
+          g++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o engines/current main.cpp third_party/fathom/tbprobe.c
+
+      - name: Run correctness suites on every candidate
+        run: |
+          set -euo pipefail
+          for engine in engines/*; do
+            echo "===== $engine ====="
+            "$engine" perftsuite
+            "$engine" searchsuite
+            "$engine" evalsym
+          done
+
+      - name: Build fastchess
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+
+      - name: UCI compliance
+        run: |
+          set -euo pipefail
+          for engine in engines/*; do ./fastchess --compliance "$engine"; done
+
+      - name: Run 40-game paired screening matches against v0.3.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          for engine in qsearch capture_history capture_disabled pawn_correction piece_correction piece_pressure rook_endgame make_undo null_tt mate_fixes kpk_kbnk current; do
+            echo "===== baseline vs $engine ====="
+            ./fastchess -repeat -rounds 20 -concurrency 2 \
+              -engine cmd=./engines/base name=CAT_ZERO_032 \
+              -engine cmd="./engines/$engine" name="CAT_ZERO_$engine" \
+              -each tc=3+0.1 option.Hash=32 option.Threads=1 \
+              -pgnout "file=results/$engine.pgn" 2>&1 | tee "results/$engine.log"
+          done
+
+      - name: Upload matrix results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cat-zero-feature-regression-matrix
+          path: results/
+          if-no-files-found: warn
