@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "third_party/fathom/tbprobe.h"
 
 typedef uint64_t U64;
 typedef uint32_t Move;
@@ -36,10 +37,13 @@ typedef uint32_t Move;
 
 #define ENGINE_NAME "CAT ZERO"
 #if CAT_ZERO_CAPTURE_HISTORY
-#define ENGINE_VERSION "0.3.3"
+#define ENGINE_VERSION "0.3.4-syzygy"
 #else
-#define ENGINE_VERSION "0.3.3-no-caphist"
+#define ENGINE_VERSION "0.3.4-syzygy-no-caphist"
 #endif
+
+static constexpr int SYZYGY_WIN_SCORE = 20000;
+static std::atomic<bool> syzygyReady{false};
 
 // ----------------------------------------------------------------------------
 //  Basics
@@ -289,6 +293,46 @@ static inline U64 occAll(const Position& p) { return p.occ[0] | p.occ[1]; }
 // The fifty-move clock changes search outcomes, so TT entries must distinguish it.
 static inline U64 transpositionKey(const Position& p) { return p.key ^ zRule50[std::min(p.halfmove, 100)]; }
 static inline int kingSq(const Position& p, int c) { return lsb(p.bb[c * 6 + KING]); }
+
+static bool syzygyWdlToScore(unsigned wdl, int ply, int& score) {
+    switch (wdl) {
+        case TB_WIN:
+            score = SYZYGY_WIN_SCORE - ply;
+            return true;
+        case TB_LOSS:
+            score = -SYZYGY_WIN_SCORE + ply;
+            return true;
+        // Cursed wins and blessed losses are draws under the fifty-move rule.
+        case TB_CURSED_WIN:
+        case TB_BLESSED_LOSS:
+        case TB_DRAW:
+            score = 0;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool syzygyProbeWdl(const Position& p, int ply, int& score) {
+    if (!syzygyReady.load(std::memory_order_acquire) || p.castle != 0 || p.halfmove != 0)
+        return false;
+
+    const unsigned pieces = (unsigned)popcnt(occAll(p));
+    if (pieces > TB_LARGEST || pieces < 2)
+        return false;
+
+    const unsigned wdl = tb_probe_wdl(
+        p.occ[WHITE], p.occ[BLACK],
+        p.bb[KING] | p.bb[6 + KING],
+        p.bb[QUEEN] | p.bb[6 + QUEEN],
+        p.bb[ROOK] | p.bb[6 + ROOK],
+        p.bb[BISHOP] | p.bb[6 + BISHOP],
+        p.bb[KNIGHT] | p.bb[6 + KNIGHT],
+        p.bb[PAWN] | p.bb[6 + PAWN],
+        0, 0, p.ep < 0 ? 0u : (unsigned)p.ep, p.side == WHITE
+    );
+    return syzygyWdlToScore(wdl, ply, score);
+}
 
 static inline void putPiece(Position& p, int pc, int sq) {
     U64 b = bit(sq);
@@ -1883,6 +1927,8 @@ struct Searcher {
         const bool inCheck = isInCheck(pos);
         const int mover = pos.side;
         if (pos.halfmove >= 100) return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
+        int tablebaseScore = 0;
+        if (ply > 0 && syzygyProbeWdl(pos, ply, tablebaseScore)) return tablebaseScore;
         if (ply >= MAX_PLY - 1) {
             // At the hard horizon, never use stand-pat while in check.
             // Search every legal evasion one ply and score terminal child positions exactly.
@@ -1983,6 +2029,8 @@ struct Searcher {
             return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
         if (!root) {
             if (isRepetition(pos, ply)) return 0;
+            int tablebaseScore = 0;
+            if (syzygyProbeWdl(pos, ply, tablebaseScore)) return tablebaseScore;
             if (ply >= MAX_PLY - 1) return qsearch(pos, alpha, beta, ply);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
             beta = std::min(beta, MATE - ply - 1);
@@ -2416,6 +2464,16 @@ static bool searchSuite() {
     const bool nmpPositionsParsed =
         setFen(lowMaterialNmp, "7k/8/8/8/8/8/6RB/K7 w - - 0 1") &&
         setFen(queenMaterialNmp, "7k/8/8/8/8/8/6Q1/K7 w - - 0 1");
+    int syzygyWinScore = 0, syzygyLossScore = 0, syzygyDrawScore = 9999;
+    const bool syzygyScoreGood =
+        syzygyWdlToScore(TB_WIN, 5, syzygyWinScore) && syzygyWinScore == SYZYGY_WIN_SCORE - 5 &&
+        syzygyWdlToScore(TB_LOSS, 5, syzygyLossScore) && syzygyLossScore == -SYZYGY_WIN_SCORE + 5 &&
+        syzygyWdlToScore(TB_CURSED_WIN, 5, syzygyDrawScore) && syzygyDrawScore == 0 &&
+        syzygyWdlToScore(TB_BLESSED_LOSS, 5, syzygyDrawScore) && syzygyDrawScore == 0;
+    ok &= syzygyScoreGood;
+    std::printf("%s Syzygy WDL scoring respects cursed wins and blessed losses as draws\n",
+                syzygyScoreGood ? "OK  " : "FAIL");
+
     const bool nmpVerifyGood = nmpPositionsParsed &&
         needsNullMoveVerification(lowMaterialNmp, WHITE, 8) &&
         !needsNullMoveVerification(lowMaterialNmp, WHITE, 7) &&
@@ -2533,6 +2591,69 @@ static void clearAllSearchers() {
     for (Searcher* s : searchers) s->clear();
 }
 
+static bool syzygyProbeRoot(const Position& p, Move& bestMove, int& score, unsigned& dtz, bool& terminal) {
+    bestMove = 0;
+    score = 0;
+    dtz = 0;
+    terminal = false;
+
+    if (!syzygyReady.load(std::memory_order_acquire) || p.castle != 0 || p.halfmove >= 100)
+        return false;
+
+    const unsigned pieces = (unsigned)popcnt(occAll(p));
+    if (pieces > TB_LARGEST || pieces < 2)
+        return false;
+
+    const unsigned result = tb_probe_root(
+        p.occ[WHITE], p.occ[BLACK],
+        p.bb[KING] | p.bb[6 + KING],
+        p.bb[QUEEN] | p.bb[6 + QUEEN],
+        p.bb[ROOK] | p.bb[6 + ROOK],
+        p.bb[BISHOP] | p.bb[6 + BISHOP],
+        p.bb[KNIGHT] | p.bb[6 + KNIGHT],
+        p.bb[PAWN] | p.bb[6 + PAWN],
+        (unsigned)p.halfmove, 0, p.ep < 0 ? 0u : (unsigned)p.ep, p.side == WHITE,
+        nullptr
+    );
+    if (result == TB_RESULT_FAILED)
+        return false;
+    if (result == TB_RESULT_CHECKMATE || result == TB_RESULT_STALEMATE) {
+        terminal = true;
+        score = result == TB_RESULT_CHECKMATE ? -MATE : 0;
+        return true;
+    }
+
+    if (!syzygyWdlToScore(TB_GET_WDL(result), 0, score))
+        return false;
+
+    int promotion = 0;
+    switch (TB_GET_PROMOTES(result)) {
+        case TB_PROMOTES_NONE: promotion = 0; break;
+        case TB_PROMOTES_QUEEN: promotion = QUEEN; break;
+        case TB_PROMOTES_ROOK: promotion = ROOK; break;
+        case TB_PROMOTES_BISHOP: promotion = BISHOP; break;
+        case TB_PROMOTES_KNIGHT: promotion = KNIGHT; break;
+        default: return false;
+    }
+
+    const int from = (int)TB_GET_FROM(result);
+    const int to = (int)TB_GET_TO(result);
+    const bool enPassant = TB_GET_EP(result) != 0;
+    MoveList legal;
+    Position copy = p;
+    genLegal(copy, legal);
+    for (int i = 0; i < legal.count; ++i) {
+        const Move m = legal.moves[i];
+        if (mFrom(m) == from && mTo(m) == to && mPromo(m) == promotion &&
+            (((mFlags(m) & F_EP) != 0) == enPassant)) {
+            bestMove = m;
+            dtz = TB_GET_DTZ(result);
+            return true;
+        }
+    }
+    return false;
+}
+
 static Move runSearch(const Position& root, const Limits& lim) {
     startTime = Clock::now();
     nodeLimit = lim.nodes;
@@ -2556,6 +2677,24 @@ static Move runSearch(const Position& root, const Limits& lim) {
             hardMs = std::max<int64_t>(1, std::min(opt * 3, avail * 3 / 10));
             softMs = std::max<int64_t>(1, std::min(opt, hardMs));
         }
+    }
+
+    Move tablebaseMove = 0;
+    int tablebaseScore = 0;
+    unsigned tablebaseDtz = 0;
+    bool tablebaseTerminal = false;
+    if (syzygyProbeRoot(root, tablebaseMove, tablebaseScore, tablebaseDtz, tablebaseTerminal)) {
+        if (!quietMode) {
+            if (tablebaseTerminal) {
+                std::printf("info string Syzygy root hit: terminal position (score %d)\n", tablebaseScore);
+            } else {
+                const unsigned wdl = tablebaseScore > 0 ? TB_WIN : tablebaseScore < 0 ? TB_LOSS : TB_DRAW;
+                const char* label = wdl == TB_WIN ? "win" : wdl == TB_LOSS ? "loss" : "draw";
+                std::printf("info string Syzygy root hit: WDL %s, DTZ %u\n", label, tablebaseDtz);
+            }
+            std::fflush(stdout);
+        }
+        return tablebaseMove;
     }
 
     MoveList legalMoves;
@@ -2731,6 +2870,7 @@ static bool handleCommand(const std::string& line) {
         std::printf("option name Hash type spin default 16 min 1 max 2048\n");
         std::printf("option name Move Overhead type spin default 50 min 0 max 5000\n");
         std::printf("option name Threads type spin default 1 min 1 max 64\n");
+        std::printf("option name SyzygyPath type string default <empty>\n");
         std::printf("option name Clear Hash type button\n");
         std::printf("uciok\n");
     } else if (cmd == "isready") {
@@ -2754,6 +2894,22 @@ static bool handleCommand(const std::string& line) {
         } else if (name == "Threads") {
             stopAndJoin();
             numThreads = std::max(1, std::min(64, std::atoi(value.c_str())));
+        } else if (name == "SyzygyPath") {
+            stopAndJoin();
+            tb_free();
+            syzygyReady.store(false, std::memory_order_release);
+            if (value.empty() || value == "<empty>") {
+                std::printf("info string Syzygy disabled\n");
+            } else if (tb_init(value.c_str())) {
+                if (TB_LARGEST >= 2) {
+                    syzygyReady.store(true, std::memory_order_release);
+                    std::printf("info string Syzygy ready: up to %u pieces\n", TB_LARGEST);
+                } else {
+                    std::printf("info string Syzygy: no usable tablebase files found; normal search remains active\n");
+                }
+            } else {
+                std::printf("info string Syzygy initialization failed; normal search remains active\n");
+            }
         } else if (name == "Clear Hash") {
             stopAndJoin();
             ttClear();
