@@ -1977,9 +1977,11 @@ struct Searcher {
         const int us = pos.side;
         const bool inCheck = isInCheck(pos);
 
+        // The fifty-move claim applies at the root too. Checkmate still
+        // takes precedence if the side to move has no legal evasion.
+        if (pos.halfmove >= 100)
+            return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
         if (!root) {
-            if (pos.halfmove >= 100)  // fifty-move rule, but a checkmate on that very move still wins
-                return (inCheck && !hasLegalMove(pos)) ? -MATE + ply : 0;
             if (isRepetition(pos, ply)) return 0;
             if (ply >= MAX_PLY - 1) return qsearch(pos, alpha, beta, ply);
             alpha = std::max(alpha, -MATE + ply);  // mate distance pruning
@@ -2362,6 +2364,31 @@ static bool searchSuite() {
     ok &= kpkExamplesGood;
     std::printf("%s KPK win/draw, colour/file normalization, and KBNK guidance examples\n",
                 kpkExamplesGood ? "OK  " : "FAIL");
+
+    Position kpkFifty = kpkWin;
+    kpkFifty.halfmove = 100;
+    Searcher fiftyRoot;
+    fiftyRoot.clear();
+    fiftyRoot.keyCount = 1;
+    fiftyRoot.keyStack[0] = kpkFifty.key;
+    ttClear();
+    const int kpkFiftyScore = fiftyRoot.negamax(kpkFifty, 2, -INF, INF, 0, true);
+
+    Position mateAtFifty;
+    const bool mateAtFiftyParsed = setFen(mateAtFifty, "7k/5KQ1/8/8/8/8/8/8 b - - 100 1");
+    Searcher mateAtFiftySearch;
+    mateAtFiftySearch.clear();
+    mateAtFiftySearch.keyCount = 1;
+    if (mateAtFiftyParsed) mateAtFiftySearch.keyStack[0] = mateAtFifty.key;
+    ttClear();
+    const int mateAtFiftyScore = mateAtFiftyParsed
+        ? mateAtFiftySearch.negamax(mateAtFifty, 2, -INF, INF, 0, true) : 0;
+    const bool rootFiftyRuleGood = kpkFiftyScore == 0 && mateAtFiftyParsed &&
+        isInCheck(mateAtFifty) && !hasLegalMove(mateAtFifty) &&
+        mateAtFiftyScore == -MATE;
+    ok &= rootFiftyRuleGood;
+    std::printf("%s root fifty-move draw, while checkmate still takes precedence\n",
+                rootFiftyRuleGood ? "OK  " : "FAIL");
 
     Searcher repetition;
     repetition.clear();
