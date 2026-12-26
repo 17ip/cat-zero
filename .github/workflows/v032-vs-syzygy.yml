@@ -1,0 +1,61 @@
+name: CAT ZERO v0.3.2 vs Syzygy candidate
+
+on:
+  push:
+    branches:
+      - experiment/syzygy-fathom
+    paths:
+      - ".github/workflows/v032-vs-syzygy.yml"
+  workflow_dispatch:
+
+jobs:
+  head-to-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build v0.3.2 and candidate
+        run: |
+          git fetch origin tag v0.3.2
+          git show v0.3.2:main.cpp > main-v0.3.2.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -o cat-032 main-v0.3.2.cpp
+          g++ -O3 -std=c++17 -pthread -mpopcnt -Ithird_party/fathom -o cat-candidate main.cpp third_party/fathom/tbprobe.c
+
+      - name: Build fastchess
+        run: |
+          git clone --depth 1 https://github.com/Disservin/fastchess.git fastchess-src
+          make -C fastchess-src -j2
+          cp fastchess-src/fastchess ./fastchess
+          chmod +x ./fastchess
+
+      - name: Download UHO opening book
+        run: |
+          wget -q https://github.com/official-stockfish/books/raw/refs/heads/master/UHO_Lichess_4852_v1.epd.zip
+          unzip -o -q UHO_Lichess_4852_v1.epd.zip
+
+      - name: Check UCI compliance
+        run: |
+          ./fastchess --compliance ./cat-032
+          ./fastchess --compliance ./cat-candidate
+
+      - name: Play 200 paired games
+        run: |
+          ./fastchess -recover -repeat -rounds 100 -concurrency 2 \
+            -engine cmd=./cat-032 name=CAT_ZERO_0.3.2 \
+            -engine cmd=./cat-candidate name=CAT_ZERO_SYZYGY \
+            -each tc=3+0.1 option.Hash=32 option.Threads=1 \
+            -openings file=UHO_Lichess_4852_v1.epd format=epd order=random \
+            -draw movenumber=40 movecount=8 score=10 \
+            -pgnout file=v032_vs_syzygy.pgn
+
+      - name: Save match record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v032-vs-syzygy-pgn
+          path: v032_vs_syzygy.pgn
+          if-no-files-found: warn
