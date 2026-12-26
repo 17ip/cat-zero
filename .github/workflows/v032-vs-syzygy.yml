@@ -1,4 +1,5 @@
 name: CAT ZERO v0.3.2 vs Syzygy candidate
+# Paired head-to-head benchmark: 200 games, identical clocks and hash.
 
 on:
   push:
