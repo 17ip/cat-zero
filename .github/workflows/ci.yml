@@ -24,6 +24,18 @@ jobs:
       - name: Evaluation symmetry test
         run: ./cat-zero evalsym
 
+      - name: Download minimal Syzygy test tables
+        run: |
+          mkdir -p /tmp/cat-zero-syzygy
+          curl -fL --retry 3 --retry-delay 2 \
+            https://tablebase.lichess.ovh/tables/standard/3-4-5-wdl/KQvK.rtbw \
+            -o /tmp/cat-zero-syzygy/KQvK.rtbw
+          curl -fL --retry 3 --retry-delay 2 \
+            https://tablebase.lichess.ovh/tables/standard/3-4-5-dtz/KQvK.rtbz \
+            -o /tmp/cat-zero-syzygy/KQvK.rtbz
+
+      - name: Real Syzygy tablebase regression
+        run: python3 tests/syzygy_regression.py ./cat-zero /tmp/cat-zero-syzygy
       - name: UCI regression tests
         run: python3 tests/uci_regression.py ./cat-zero
 
