@@ -55,9 +55,10 @@ Fathom source and its MIT license are vendored in third_party/fathom/ from https
 ./cat-zero evalsym
 ./cat-zero bench
 python3 tests/uci_regression.py ./cat-zero
+python3 tests/syzygy_regression.py ./cat-zero /path/to/syzygy
 ```
 
-The UCI regression test checks startup, a depth-limited best move, mate-in-one search, and checkmate/stalemate responses.
+The UCI regression test checks startup, a depth-limited best move, mate-in-one search, and checkmate/stalemate responses. The Syzygy regression test requires the KQvK `.rtbw` and `.rtbz` files and verifies DTZ root probing for both sides to move plus WDL probing inside search after a capture. CI downloads only these small test tables temporarily; no tablebase data is committed to the repository.
 
 ## Strength-test note
 
