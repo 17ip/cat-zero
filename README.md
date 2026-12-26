@@ -64,3 +64,4 @@ The `experiment/kpk-kbn-endgames` branch adds two endgame-specific features:
 - **KBNK corner guidance:** a lightweight evaluation guide that drives the bare king toward a corner matching the bishop's square colour. It is not an exact mate solver.
 
 The search correctness suite exhaustively checks every legal KPK table state against its legal successor choices, then checks representative wins, draws, colour normalization, file reflection, and KBNK scoring. These changes remain experimental until the CI run and code review complete.
+The branch also fixes a root-node fifty-move-rule omission. The regression suite checks that a KPK win is adjudicated as a draw at 100 half-moves, while checkmate still takes precedence.
