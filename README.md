@@ -55,3 +55,12 @@ The candidate source that became 0.3.2 was compared against 0.3.1 in a paired SP
 - NNUE evaluation trained from self-play data.
 - Continued SPRT strength testing for future changes.
 - Optional WebAssembly build for browser play.
+
+## Experimental KPK and KBNK endgame knowledge
+
+The `experiment/kpk-kbn-endgames` branch adds two endgame-specific features:
+
+- **KPK WDL table:** a generated king-and-pawn-versus-king win/draw table, normalized across colours and files. The search still enforces the fifty-move rule; this is a theoretical WDL table, not a DTZ/FIDE-claim tablebase.
+- **KBNK corner guidance:** a lightweight evaluation guide that drives the bare king toward a corner matching the bishop's square colour. It is not an exact mate solver.
+
+The search correctness suite exhaustively checks every legal KPK table state against its legal successor choices, then checks representative wins, draws, colour normalization, file reflection, and KBNK scoring. These changes remain experimental until the CI run and code review complete.
